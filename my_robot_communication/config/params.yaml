@@ -1,0 +1,61 @@
+plc_gateway_node:
+  ros__parameters:
+    protocol: opcua
+    opcua_url: opc.tcp://192.168.3.100:4840
+    modbus_port: 5020
+
+vda5050_node:
+  ros__parameters:
+    # IP broker MQTT (Thay bằng IP thực tế của Laptop / Server / Pi#2)
+    # IP Laptop: 192.168.2.77
+    # IP Pi#2: 192.168.2.249
+    mqtt_broker_ip: "192.168.2.249" 
+    mqtt_broker_port: 8883
+    mqtt_username: "agv_001"
+    mqtt_password: "12345678"
+    mqtt_ca_cert_path: "/home/hodanbao/auto_nav_ws/src/my_robot_communication/certs/ca.crt"
+    
+    # Định danh VDA5050
+    manufacturer: "MyRobotCompany"
+    serial_number: "AGV-001"
+    version: "2.0.0"
+    
+    # Chu kỳ publish state (milliseconds)
+    state_publish_period_ms: 1000
+
+safety_monitor_node:
+    ros__parameters:
+      mqtt_broker_ip: "192.168.2.249" # IP của Pi#2 (Broker)
+      mqtt_broker_port: 8883
+      mqtt_username: "safety_monitor_001"
+      mqtt_password: "12345678" # Đặt password thực tế của bạn
+      mqtt_ca_cert_path: "/home/hodanbao/auto_nav_ws/src/my_robot_communication/certs/ca.crt"
+      mqtt_topic: "oia/labdemo/agv01/proximity_alert"
+      
+      # Ngưỡng timeout mất tín hiệu (milliseconds)
+      timeout_ms: 500
+
+follow_controller_node:
+  ros__parameters:
+    # Cấu hình MQTT (Bám theo mạng của Tool Test Python)
+    mqtt_broker_ip: "192.168.2.249"
+    mqtt_broker_port: 8883
+    mqtt_sub_topic: "oia/labdemo/agv01/follow_target"
+    
+    # Tài khoản riêng (KHÔNG dùng chung pass 12345678 của vda5050)
+    mqtt_username: "pi_follow_node"
+    mqtt_password: "FollowPassword_999"
+    mqtt_ca_cert_path: "/home/hodanbao/auto_nav_ws/src/my_robot_communication/certs/ca.crt"
+    
+    # Cấu hình Điều khiển & An toàn
+    v_max: 2.0
+    w_max: 3.0
+    k_bearing: 1.5
+    k_distance: 0.8
+    safe_distance_min: 0.5
+    desired_distance: 1.2
+    data_timeout_ms: 400
+    
+    # Thông số Cơ khí (Lấy đúng từ robot_controller)
+    wheel_radius: 0.035
+    wheel_base: 0.2625
