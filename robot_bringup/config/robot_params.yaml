@@ -1,3 +1,90 @@
+# robot_main_controller:
+#   ros__parameters:
+#     # Thông số cơ khí (L là nửa khoảng cách 2 bánh)
+#     wheel_radius: 0.035
+#     half_wheelbase: 0.2625
+
+#     # Thông số điều khiển (đã hiệu chỉnh sau Bước 1)
+#     k_p_linear: 1.0
+#     k_p_angular: 0.65
+#     dist_threshold: 0.02
+#     angle_threshold: 0.05
+#     v_max: 0.3
+#     w_max: 0.75
+#     min_w_d: 0.2
+
+#     # Pure Pursuit
+#     pure_pursuit_v: 0.2
+#     lookahead_distance: 0.30
+
+#     # Tầng an toàn (giữ đúng trạng thái hiện tại trong params.yaml của bạn;
+#     # bật lại true khi chạy cùng safety_monitor_node / Node-RED)
+#     use_external_safety: false
+
+# ekf_fusion_node:
+#   ros__parameters:
+#     # Thông số cơ khí
+#     wheel_radius: 0.035
+#     half_wheelbase: 0.2625
+
+#     # Tham số bộ lọc EKF
+#     p_init_cov: 0.1
+#     q_yaw: 0.1
+#     sigma_dist: 0.25
+#     q_xy_floor: 1.0e-8
+#     covariance_max: 100.0
+#     r_imu_noise: 0.015
+
+#     # TF & tần số xuất Odometry
+#     odom_frame: "odom"
+#     base_frame: "base_link"
+#     publish_tf: true
+#     publish_rate_hz: 50.0
+
+#     # Hiệp phương sai bổ sung (Pose phần chưa đo 2D và Twist)
+#     pose_cov_unused: 1.0e-6
+#     twist_cov_vx: 0.01
+#     twist_cov_vy: 1.0e-6
+#     twist_cov_wz: 0.02
+#     twist_cov_unused: 1.0e-6
+
+# sllidar_node:
+#   ros__parameters:
+#     channel_type: "serial"
+#     serial_port: "/dev/rplidar"
+#     serial_baudrate: 460800
+#     frame_id: "laser"
+#     inverted: false
+#     angle_compensate: true
+#     scan_mode: "Standard"
+
+# lidar_static_tf:
+#   ros__parameters:
+#     parent_frame: "base_link"
+#     child_frame: "laser"
+#     # Gốc base_link ở trung điểm trục 2 bánh sau, z=0 tại mặt sàn
+#     x: 0.240
+#     y: 0.0
+#     z: 0.255
+#     roll: 0.0
+#     pitch: 0.0
+#     yaw: 3.14159
+
+# scan_filter_node:
+#   ros__parameters:
+#     input_topic: "scan_raw"
+#     output_topic: "scan"
+#     # Hiện tại LiDAR đặt trên nóc thoáng 360° -> mặc định tắt lọc (false).
+#     # Nếu sau này có phần che hoặc muốn lọc vật ở < 0.05m, đổi thành true.
+#     filter_enabled: false
+#     range_filter_enabled: false
+#     min_valid_range: 0.05
+#     max_valid_range: 12.0
+#     angle_filter_enabled: false
+#     exclude_max_distance: 0.0
+#     # Ví dụ khi cần cắt góc (tính theo độ [-180, 180], 0 độ là phía trước):
+#     # exclude_angles_min_deg: [165.0]
+#     # exclude_angles_max_deg: [-165.0]
 robot_main_controller:
   ros__parameters:
     # Thông số cơ khí (L là nửa khoảng cách 2 bánh)
@@ -74,14 +161,15 @@ scan_filter_node:
   ros__parameters:
     input_topic: "scan_raw"
     output_topic: "scan"
-    # Hiện tại LiDAR đặt trên nóc thoáng 360° -> mặc định tắt lọc (false).
-    # Nếu sau này có phần che hoặc muốn lọc vật ở < 0.05m, đổi thành true.
-    filter_enabled: false
-    range_filter_enabled: false
-    min_valid_range: 0.05
+    # Bước 3b (26/11): scan_selfcheck thấy tia chạm thân xe ở góc laser -15..-9°, -3..6°, 36..53°,
+    # xa nhất 0.249 m. LiDAR nằm giữa thân xe 0.6 x 0.6 m -> mọi điểm < 0.30 m là bên trong khung xe -> bỏ.
+    filter_enabled: true
+    range_filter_enabled: true
+    min_valid_range: 0.30
     max_valid_range: 12.0
     angle_filter_enabled: false
     exclude_max_distance: 0.0
-    # Ví dụ khi cần cắt góc (tính theo độ [-180, 180], 0 độ là phía trước):
+    # Khi cần cắt theo góc (độ, khung LASER [-180, 180]): LiDAR lắp xoay 180° (yaw 3.14159)
+    # nên 0° laser = ĐUÔI xe, 180° laser = MŨI xe, +90° laser = bên PHẢI xe.
     # exclude_angles_min_deg: [165.0]
     # exclude_angles_max_deg: [-165.0]
