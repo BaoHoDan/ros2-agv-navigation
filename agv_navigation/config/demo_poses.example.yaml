@@ -1,0 +1,6 @@
+# Mẫu demo_poses.yaml. File thật nằm ở ~/agv_maps/demo_poses.yaml, do
+#   ros2 run agv_navigation save_pose A   /   ros2 run agv_navigation save_pose B
+# ghi ra khi xe đứng đúng băng keo (Bước 4). Toạ độ base_link (tâm trục bánh sau) trong khung map, yaw rad.
+frame_id: map
+A: {x: 0.0, y: 0.0, yaw: 0.0, yaw_deg: 0.0, saved: '2026-11-26 15:00:00'}
+B: {x: 4.0, y: 0.0, yaw: 0.0, yaw_deg: 0.0, saved: '2026-11-26 15:05:00'}
