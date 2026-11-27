@@ -6,7 +6,7 @@
 #  - set_initial_pose của AMCL Humble khởi tạo hạt với hiệp phương sai = 0 (mọi hạt trùng một điểm, đã thấy
 #    σ = 0.0 trên xe): xe lệch băng keo vài cm/độ là đám hạt không phủ được vị trí thật. Nay set_pose gửi
 #    /initialpose với σxy = 0.15 m, σyaw = 10° sau khi AMCL active.
-#  - alpha 0.10 -> 0.20 (mặc định Nav2): bài odometry 1c chưa làm, không được giả định odom rất tốt.
+#  - alpha: xem mục "Mô hình chuyển động" (v1.1.1 chỉnh lại cho góc lấy từ IMU).
 #  - mô hình LiDAR về mặc định Nav2 (sigma_hit 0.2, z_hit 0.5, z_rand 0.5): bản cũ quá "nhọn" (0.10 / 0.8 / 0.2)
 #    làm bộ lọc tự tin sai và không kéo về được.
 map_server:
@@ -28,11 +28,14 @@ amcl:
     # Mô hình chuyển động (nhiễu odometry):
     # alpha1: nhiễu quay do quay, alpha2: nhiễu quay do tịnh tiến,
     # alpha3: nhiễu tịnh tiến do tịnh tiến, alpha4: nhiễu tịnh tiến do quay (alpha5 chỉ dùng cho xe omni)
-    # Hạt khó bám khi xe QUAY (trượt bánh khi xoay tại chỗ): tăng alpha1, alpha4 lên 0.3.
-    alpha1: 0.2
-    alpha2: 0.2
+    # v1.1.1 (27/11): góc của /odom/filtered lấy từ IMU (EKF) nên rất tốt -> alpha1, alpha2 nhỏ. Với 0.2 (mặc định),
+    # cứ 10 cm xe đi AMCL cộng thêm ~2.6° nhiễu góc: đám hạt không tụ được (trên xe thấy σyaw 7-9° dù laser
+    # khớp tường 95-98%). Mô phỏng trên bản đồ phong_lab: σyaw 9° -> 4°, sai số vị trí như cũ.
+    # Encoder có thể trượt (chưa đo odometry ở 1c) nên giữ alpha3 = 0.2.
+    alpha1: 0.05
+    alpha2: 0.02
     alpha3: 0.2
-    alpha4: 0.2
+    alpha4: 0.05
     alpha5: 0.2
 
     # Số hạt (mặc định Nav2). AMCL chỉ tính khi xe di chuyển nên Pi 4 chịu được.
