@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypelocation="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>agv_navigation</name>
-  <version>1.3.1</version>
+  <version>1.3.2</version>
   <description>AGV tự hành A -> B tránh vật cản trên robot thật: Bước 3b-8 (kiểm tra LiDAR/odom, slam_toolbox,
     map_server + AMCL, Nav2 xuất /nav2/cmd_vel cho mode 0x07, nav_mode_gate, demo_runner). ROS 2 Humble, Pi 4.</description>
   <maintainer email="hodanbao@todo.todo">hodanbao</maintainer>
