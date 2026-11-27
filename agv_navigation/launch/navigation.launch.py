@@ -57,7 +57,8 @@ def launch_setup(context):
              output='screen',
              parameters=[{'use_sim_time': use_sim, 'autostart': autostart, 'node_names': lifecycle_nodes,
                           'bond_timeout': 4.0}]),
-        Node(package='agv_navigation', executable='nav_mode_gate', name='nav_mode_gate', output='screen',
+        # v1.2: nav_mode_gate bản C++ (agv_nav_cpp) - cùng tên node / topic / tham số, nhẹ CPU hơn bản Python
+        Node(package='agv_nav_cpp', executable='nav_mode_gate', name='nav_mode_gate', output='screen',
              parameters=[common]),
     ]
 
