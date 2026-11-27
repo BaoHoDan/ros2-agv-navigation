@@ -3,7 +3,9 @@
     ros2 launch agv_navigation localization.launch.py                 # bản đồ ~/agv_maps/phong_lab.yaml, khởi động tại A
     ros2 launch agv_navigation localization.launch.py map:=/home/hodanbao/agv_maps/phong_lab.yaml start:=A
 
-Xe phải đặt đúng băng keo A (đúng hướng đầu xe) khi khởi động: AMCL lấy initial_pose = A trong demo_poses.yaml.
+Xe phải đặt đúng băng keo A (đúng hướng đầu xe) khi khởi động. Khi AMCL active, launch chạy 'set_pose A':
+gửi /initialpose = A (demo_poses.yaml) với σxy 0.15 m, σyaw 10° -> lái chậm ~1 m cho hạt tụ lại.
+Lạc vị trí: đưa xe về băng keo A rồi  ros2 run agv_navigation set_pose A   (hoặc set_pose global).
 """
 import os
 
@@ -52,6 +54,10 @@ def launch_setup(context):
              parameters=[{'use_sim_time': use_sim, 'autostart': autostart, 'node_names': ['map_server', 'amcl'],
                           'bond_timeout': 4.0}]),
     ]
+    if pose:
+        # đặt lại vị trí có độ phân tán (set_initial_pose của AMCL Humble cho hiệp phương sai = 0)
+        actions.append(Node(package='agv_navigation', executable='set_pose', name='set_pose_start', output='screen',
+                            arguments=[start], parameters=[{'file': poses_file, 'use_sim_time': use_sim}]))
     return actions
 
 

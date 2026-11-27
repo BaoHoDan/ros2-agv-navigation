@@ -50,8 +50,8 @@ controller_server:
     general_goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
-      xy_goal_tolerance: 0.08           # giáo án: 0.08 m
-      yaw_goal_tolerance: 0.10          # giáo án: 0.1 rad
+      xy_goal_tolerance: 0.06           # giáo án 0.08 m: đặt chặt hơn 2 cm vì xe còn trôi nhẹ sau khi dừng
+      yaw_goal_tolerance: 0.08          # giáo án 0.1 rad: chặt hơn chút, như trên
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
@@ -64,7 +64,9 @@ controller_server:
       rotate_to_heading_angular_vel: 0.45   # >= 0.2 rad/s tối thiểu (xác nhận thực nghiệm), < w_max 0.75
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.785    # lệch hướng > 45° thì xoay tại chỗ trước rồi mới chạy
-      max_angular_accel: 1.0
+      max_angular_accel: 3.2               # RPP lấy tốc độ quay hiện tại từ odom + accel*dt: 1.0 làm lệnh xoay
+                                            # từ đứng yên chỉ 0.1 rad/s (dưới ngưỡng ma sát ~0.2) -> xe không bao giờ xoay
+                                            # (thấy trong mô phỏng). 3.2 -> 0.32 rad/s ngay chu kỳ đầu; smoother vẫn giới hạn gia tốc thật.
       transform_tolerance: 0.3
       min_approach_linear_velocity: 0.06    # tăng nếu xe "ì" ở đoạn cuối (vùng chết động cơ)
       approach_velocity_scaling_dist: 0.6

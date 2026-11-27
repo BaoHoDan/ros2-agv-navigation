@@ -76,10 +76,16 @@ class DirCheck(Node):
                     dists.append(d)
         if len(bearings) < 5:
             return None
-        mean = circular_mean(bearings)
-        spread = max(abs(wrap(b - mean)) for b in bearings)
-        dists.sort()
-        return math.degrees(mean), dists[len(dists) // 2], math.degrees(spread), len(bearings)
+        # chỉ lấy CỤM GẦN NHẤT (cái thùng): điểm gần nhất + các điểm cách nó <= 25° và xa hơn nó <= 0.5 m.
+        # Vật khác (chân bàn ghế, người) ở xa hơn không làm lệch kết quả.
+        i0 = min(range(len(dists)), key=lambda i: dists[i])
+        b0, d0 = bearings[i0], dists[i0]
+        cl = [(b, d) for b, d in zip(bearings, dists) if abs(wrap(b - b0)) <= math.radians(25) and d <= d0 + 0.5]
+        cb = [b for b, _ in cl]
+        cd = sorted(d for _, d in cl)
+        mean = circular_mean(cb)
+        spread = max(abs(wrap(b - mean)) for b in cb)
+        return math.degrees(mean), cd[len(cd) // 2], math.degrees(spread), len(cl)
 
 
 def main():
@@ -107,8 +113,8 @@ def main():
             continue
         bearing, dist, spread, npts = r
         err = wrap(math.radians(bearing - expect))
-        ok = abs(math.degrees(err)) <= tol and spread < 45
-        note = '' if spread < 45 else f' (điểm trải {spread:.0f}°: có vật khác trong vùng đo?)'
+        ok = abs(math.degrees(err)) <= tol
+        note = ''
         if abs(abs(math.degrees(err)) - 180) < 20:
             note += ' -> LỆCH ~180°: yaw TF base_link->laser sai'
         rows.append((name, f'{expect:+.0f}°', f'{bearing:+.1f}° ({npts} điểm){note}', f'{dist:.2f} m',

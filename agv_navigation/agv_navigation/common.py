@@ -2,6 +2,7 @@
 import datetime
 import math
 import os
+import time
 
 import yaml
 
@@ -89,9 +90,32 @@ def find_node(node, wanted):
     return None
 
 
-def get_remote_params(node, full_name, names=None, timeout=3.0):
-    """Đọc tham số của node khác qua dịch vụ ~/list_parameters và ~/get_parameters. Trả về dict."""
+def wait_node(node, wanted, timeout=8.0):
+    """Như find_node nhưng chờ DDS discovery (vài giây sau khi công cụ khởi động, nhất là khi Pi đang tải nặng)."""
+    t_end = time.time() + timeout
+    while True:
+        found = find_node(node, wanted)
+        if found or time.time() > t_end:
+            return found
+        time.sleep(0.2)
+
+
+def _wait(node, fut, timeout):
+    """Chờ future. Node đã có executor riêng (luồng nền) thì chỉ chờ, không spin lại: spin_until_future_complete
+    sẽ gỡ node khỏi executor đang chạy (rclpy Humble) và các subscription của công cụ ngừng nhận tin."""
     import rclpy
+    ex = getattr(node, 'executor', None)
+    if ex is not None and node in ex.get_nodes():
+        t_end = time.time() + timeout
+        while not fut.done() and time.time() < t_end:
+            time.sleep(0.02)
+    else:
+        rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
+    return fut.result() if fut.done() else None
+
+
+def get_remote_params(node, full_name, names=None, timeout=3.0):
+    """Đọc tham số của node khác qua dịch vụ ~/list_parameters và ~/get_parameters. Trả về dict hoặc None."""
     from rcl_interfaces.srv import GetParameters, ListParameters
     from rclpy.parameter import parameter_value_to_python
     if names is None:
@@ -99,25 +123,23 @@ def get_remote_params(node, full_name, names=None, timeout=3.0):
         if not cli.wait_for_service(timeout_sec=timeout):
             node.destroy_client(cli)
             return None
-        fut = cli.call_async(ListParameters.Request())
-        rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
+        res = _wait(node, cli.call_async(ListParameters.Request()), timeout)
         node.destroy_client(cli)
-        if fut.result() is None:
+        if res is None:
             return None
-        names = list(fut.result().result.names)
+        names = list(res.result.names)
     cli = node.create_client(GetParameters, full_name + '/get_parameters')
     if not cli.wait_for_service(timeout_sec=timeout):
         node.destroy_client(cli)
         return None
     req = GetParameters.Request()
     req.names = list(names)
-    fut = cli.call_async(req)
-    rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
+    res = _wait(node, cli.call_async(req), timeout)
     node.destroy_client(cli)
-    if fut.result() is None:
+    if res is None:
         return None
     out = {}
-    for n, v in zip(names, fut.result().values):
+    for n, v in zip(names, res.values):
         try:
             out[n] = parameter_value_to_python(v)
         except Exception:  # noqa: BLE001 - kiểu NOT_SET

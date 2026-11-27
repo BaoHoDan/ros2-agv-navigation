@@ -22,7 +22,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32MultiArray, Int8
 
-from agv_navigation.common import RUN_DIR, find_node, get_remote_params, stamp_str, table
+from agv_navigation.common import RUN_DIR, get_remote_params, stamp_str, table, wait_node
 
 R, L = 0.035, 0.2625
 
@@ -100,8 +100,10 @@ def main():
         return code
 
     print('Kiểm tra điều kiện ...')
-    time.sleep(1.5)
-    ctrl = find_node(n, 'robot_main_controller')
+    t_end = time.time() + 8.0          # chờ DDS discovery + tin /imu/status đầu tiên
+    while time.time() < t_end and (n.imu_status is None or time.time() < t_end - 6.5):
+        time.sleep(0.1)
+    ctrl = wait_node(n, 'robot_main_controller')
     params = get_remote_params(n, ctrl) if ctrl else None
     if not params or 'nav_cmd_topic' not in params:
         print('LỖI: robot_main_controller chưa có mode 0x07 (chưa cài giai đoạn 2 / chưa restart agv.service)')

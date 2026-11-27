@@ -23,12 +23,14 @@ def main(argv=None):
     rclpy.init(args=argv)
     node = Node('nav_pause_cli')
     pub = node.create_publisher(Bool, '/agv/nav_pause', 10)
-    t_end = time.time() + 2.0
+    # chờ các node nghe (robot_main_controller, demo_runner) kết nối, rồi phát nhắc lại 1.5 s cho chắc
+    t_end = time.time() + 3.0
     while pub.get_subscription_count() == 0 and time.time() < t_end:
         time.sleep(0.05)
-    for _ in range(5):
+    t_end = time.time() + 1.5
+    while time.time() < t_end:
         pub.publish(Bool(data=value))
-        time.sleep(0.05)
+        time.sleep(0.1)
     print(f'/agv/nav_pause = {value} ({pub.get_subscription_count()} node đang nghe)')
     node.destroy_node()
     rclpy.shutdown()

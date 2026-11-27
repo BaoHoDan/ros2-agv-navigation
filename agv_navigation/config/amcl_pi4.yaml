@@ -1,6 +1,14 @@
 # Bước 5 - map_server + AMCL cho Raspberry Pi 4.
-# localization.launch.py tự điền: map_server.yaml_filename (bản đồ Bước 4) và
-# amcl set_initial_pose + initial_pose = điểm A trong demo_poses.yaml (xe khởi động đặt đúng băng keo A).
+# localization.launch.py tự điền map_server.yaml_filename (bản đồ Bước 4) và đặt vị trí ban đầu = điểm A
+# trong demo_poses.yaml (xe khởi động đặt đúng băng keo A) bằng công cụ set_pose (CÓ độ phân tán ban đầu).
+#
+# Bản v2 (26/11, sau lần thử đầu trên xe: hạt bị trôi ~0.6 m và σ tăng dần 4 -> 31 cm):
+#  - set_initial_pose của AMCL Humble khởi tạo hạt với hiệp phương sai = 0 (mọi hạt trùng một điểm, đã thấy
+#    σ = 0.0 trên xe): xe lệch băng keo vài cm/độ là đám hạt không phủ được vị trí thật. Nay set_pose gửi
+#    /initialpose với σxy = 0.15 m, σyaw = 10° sau khi AMCL active.
+#  - alpha 0.10 -> 0.20 (mặc định Nav2): bài odometry 1c chưa làm, không được giả định odom rất tốt.
+#  - mô hình LiDAR về mặc định Nav2 (sigma_hit 0.2, z_hit 0.5, z_rand 0.5): bản cũ quá "nhọn" (0.10 / 0.8 / 0.2)
+#    làm bộ lọc tự tin sai và không kéo về được.
 map_server:
   ros__parameters:
     use_sim_time: false
@@ -17,39 +25,42 @@ amcl:
     tf_broadcast: true
     transform_tolerance: 0.5
 
-    # Mô hình chuyển động (nhiễu odometry). /odom/filtered có EKF + gyro nên góc khá tốt:
+    # Mô hình chuyển động (nhiễu odometry):
     # alpha1: nhiễu quay do quay, alpha2: nhiễu quay do tịnh tiến,
-    # alpha3: nhiễu tịnh tiến do tịnh tiến, alpha4: nhiễu tịnh tiến do quay (alpha5 chỉ cho xe omni)
-    alpha1: 0.10
-    alpha2: 0.10
-    alpha3: 0.10
-    alpha4: 0.10
-    alpha5: 0.10
+    # alpha3: nhiễu tịnh tiến do tịnh tiến, alpha4: nhiễu tịnh tiến do quay (alpha5 chỉ dùng cho xe omni)
+    # Hạt khó bám khi xe QUAY (trượt bánh khi xoay tại chỗ): tăng alpha1, alpha4 lên 0.3.
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
 
-    # Số hạt: vừa sức Pi 4 (tăng max_particles nếu hạt khó tụ, giảm nếu CPU cao)
-    max_particles: 1500
-    min_particles: 300
+    # Số hạt (mặc định Nav2). AMCL chỉ tính khi xe di chuyển nên Pi 4 chịu được.
+    max_particles: 2000
+    min_particles: 500
     pf_err: 0.05
     pf_z: 0.99
     resample_interval: 1
+    # Không tiêm hạt ngẫu nhiên tự động (tránh vị trí nhảy giữa lúc đang chạy Nav2).
+    # Khi lạc hẳn: ros2 run agv_navigation set_pose A (đặt xe về băng keo A) hoặc set_pose global.
     recovery_alpha_fast: 0.0
     recovery_alpha_slow: 0.0
 
-    # Chỉ cập nhật bộ lọc khi xe đi 10 cm hoặc quay 0.15 rad (đỡ CPU, tránh hạt tụ sai khi đứng yên)
+    # Cập nhật bộ lọc khi xe đi 10 cm hoặc quay ~6° (xe chậm, cập nhật dày giúp bám tốt)
     update_min_d: 0.10
     update_min_a: 0.10
 
-    # Mô hình LiDAR (RPLIDAR C1)
+    # Mô hình LiDAR (RPLIDAR C1, /scan đã bỏ các điểm < 0.30 m trong khung xe)
     laser_model_type: "likelihood_field"
-    laser_min_range: 0.15
-    laser_max_range: 8.0
+    laser_min_range: 0.30
+    laser_max_range: 10.0             # phòng 7.8 x 6.2 m: đường chéo ~10 m
     laser_likelihood_max_dist: 2.0
-    max_beams: 90                     # nhiều tia hơn = định vị chắc hơn (giảm còn 60 nếu CPU cao)
-    sigma_hit: 0.10                   # C1 sai số ~3 cm + ô bản đồ 5 cm
-    z_hit: 0.8                        # tin LiDAR nhiều hơn mặc định (0.5)
+    max_beams: 60
+    sigma_hit: 0.2
+    z_hit: 0.5
     z_short: 0.05
     z_max: 0.05
-    z_rand: 0.2                       # mặc định 0.5 làm hạt khó tụ, góc lệch vài độ
+    z_rand: 0.5
     lambda_short: 0.1
     do_beamskip: false
     beam_skip_distance: 0.5
@@ -57,7 +68,8 @@ amcl:
     beam_skip_threshold: 0.3
 
     save_pose_rate: 0.5
-    # Điểm khởi động: launch ghi đè bằng điểm A trong demo_poses.yaml
+    # Dự phòng: launch bật set_initial_pose = A (hiệp phương sai 0); ngay sau đó set_pose ghi đè bằng
+    # /initialpose có độ phân tán. Hai cách cùng một điểm nên không mâu thuẫn.
     set_initial_pose: false
     always_reset_initial_pose: false
     initial_pose:
