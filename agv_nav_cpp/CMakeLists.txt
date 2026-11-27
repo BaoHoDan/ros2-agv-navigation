@@ -17,6 +17,7 @@ find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
@@ -27,7 +28,7 @@ ament_target_dependencies(nav_mode_gate rclcpp std_msgs action_msgs nav_msgs sen
 
 add_executable(demo_runner src/demo_runner.cpp)
 ament_target_dependencies(demo_runner rclcpp rclcpp_action std_msgs sensor_msgs nav_msgs geometry_msgs
-  action_msgs nav2_msgs tf2_ros tf2)
+  action_msgs nav2_msgs lifecycle_msgs tf2_ros tf2)
 # tên target của yaml-cpp khác nhau giữa các bản (Ubuntu 22.04: yaml-cpp; bản mới: yaml-cpp::yaml-cpp)
 if(TARGET yaml-cpp::yaml-cpp)
   target_link_libraries(demo_runner yaml-cpp::yaml-cpp)

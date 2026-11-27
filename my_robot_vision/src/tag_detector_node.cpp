@@ -562,12 +562,6 @@ private:
       img_points.emplace_back(static_cast<float>(det->p[2][0]), static_cast<float>(det->p[2][1]));
       img_points.emplace_back(static_cast<float>(det->p[1][0]), static_cast<float>(det->p[1][1]));
       img_points.emplace_back(static_cast<float>(det->p[0][0]), static_cast<float>(det->p[0][1]));
-      
-      img_points.clear();
-      img_points.emplace_back(static_cast<float>(det->p[3][0]), static_cast<float>(det->p[3][1]));
-      img_points.emplace_back(static_cast<float>(det->p[2][0]), static_cast<float>(det->p[2][1]));
-      img_points.emplace_back(static_cast<float>(det->p[1][0]), static_cast<float>(det->p[1][1]));
-      img_points.emplace_back(static_cast<float>(det->p[0][0]), static_cast<float>(det->p[0][1]));
 
       cv::Mat rvec, tvec;
       const bool pnp_ok = cv::solvePnP(

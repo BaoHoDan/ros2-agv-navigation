@@ -16,8 +16,15 @@ bt_navigator:
     robot_base_frame: base_link
     odom_topic: /odom/filtered
     bt_loop_duration: 10
-    default_server_timeout: 20
-    wait_for_service_timeout: 1000
+    # v1.3.1 (27/11): 2 tham số dưới để mặc định (20 ms / 1000 ms) là quá ngắn cho Pi 4 đang tải nặng:
+    #  - wait_for_service_timeout: lúc kích hoạt, bt_navigator chờ thấy các action server (follow_path, ...) tối đa
+    #    1 s. Trên xe 27/11 quá 1 s -> "Action server follow_path not available" -> "Failed to bring up all requested
+    #    nodes" -> Nav2 không chạy, goal BỊ TỪ CHỐI. Chờ tối đa 10 s (có server là chạy ngay, không chậm thêm).
+    #  - default_server_timeout: mỗi lần gửi goal cho planner/controller (lập lại đường 1 Hz), cây hành vi chỉ chờ
+    #    server xác nhận 20 ms; quá hạn bị tính là THẤT BẠI -> xoá costmap + đếm 1 "recovery" (các lượt chạy thấy 4-5
+    #    recovery mà xe vẫn đi êm). 200 ms.
+    default_server_timeout: 200
+    wait_for_service_timeout: 10000
     # default_nav_to_pose_bt_xml: launch đặt = config/bt_nav_to_pose_no_spin.xml (lập lại đường 1 Hz, không spin)
     # plugin_lib_names: dùng danh sách mặc định của Nav2 Humble (đủ cho cây bt_nav_to_pose_no_spin.xml)
 

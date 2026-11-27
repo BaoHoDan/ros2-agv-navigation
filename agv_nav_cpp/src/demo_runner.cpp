@@ -44,6 +44,8 @@
 #include <vector>
 
 #include "geometry_msgs/msg/transform_stamped.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
+#include "lifecycle_msgs/srv/get_state.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -487,6 +489,17 @@ public:
     if (!n_->client->wait_for_action_server(std::chrono::seconds(60))) {
       throw SetupError("LỖI: không thấy action server navigate_to_pose - Nav2 (bringup.launch.py) đã chạy chưa?");
     }
+    // Action server có từ lúc configure; Nav2 chỉ nhận goal khi bt_navigator đã ACTIVE (bringup có thể hỏng giữa chừng:
+    // "Failed to bring up all requested nodes" -> goal BỊ TỪ CHỐI, như trên xe 27/11).
+    {
+      const std::string label = wait_lifecycle_active("bt_navigator", 30.0);
+      if (label != "active") {
+        throw SetupError(
+                "LỖI: Nav2 chưa khởi động xong (bt_navigator: " + label + ").\n"
+                "   Xem terminal bringup: nếu có dòng 'Failed to bring up all requested nodes' -> Ctrl+C bringup, "
+                "chờ vài giây rồi chạy lại bringup.launch.py, đợi dòng 'Managed nodes are active'.");
+      }
+    }
     std::cout << "Chờ định vị (TF map -> base_link) ..." << std::endl;
     double t_end = now_s() + 30;
     while (!n_->robot_pose() && now_s() < t_end && !g_stop) {sleep_s(0.2);}
@@ -634,6 +647,33 @@ private:
     }
   }
 
+  // Trạng thái lifecycle của một node Nav2 ("active", "inactive", ...), chờ tới khi active (tối đa timeout giây).
+  std::string wait_lifecycle_active(const std::string & name, double timeout)
+  {
+    const auto full = find_node(name);
+    if (full.empty()) {return "không thấy node";}
+    auto cli = n_->create_client<lifecycle_msgs::srv::GetState>(full + "/get_state");
+    const double t_end = now_s() + timeout;
+    std::string label = "không trả lời";
+    bool told = false;
+    while (!g_stop && now_s() < t_end) {
+      if (cli->wait_for_service(std::chrono::seconds(1))) {
+        auto fut = cli->async_send_request(std::make_shared<lifecycle_msgs::srv::GetState::Request>());
+        if (fut.wait_for(std::chrono::seconds(2)) == std::future_status::ready) {
+          const auto st = fut.get()->current_state;
+          label = st.label;
+          if (st.id == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {return "active";}
+          if (!told) {
+            std::cout << "  " << name << " đang '" << label << "', chờ Nav2 kích hoạt xong ..." << std::endl;
+            told = true;
+          }
+        }
+      }
+      sleep_s(1.0);
+    }
+    return label;
+  }
+
   // Chờ nav_mode_gate báo định vị "OK" (tối đa timeout giây). Trả về trạng thái cuối cùng.
   std::string wait_loc_ok(double timeout)
   {
@@ -772,7 +812,13 @@ private:
         if (responded) {break;}
         sleep_s(0.02);
       }
-      if (!responded || !accepted) {status = "BỊ TỪ CHỐI"; break;}
+      if (!responded || !accepted) {
+        std::cout << "  Nav2 TỪ CHỐI goal (Nav2 chưa active? điểm đích nằm trong vật cản?) - xem terminal bringup"
+                  << std::endl;
+        status = "BỊ TỪ CHỐI";
+        abort_all_ = true;
+        break;
+      }
       bool resend = false;
       const double t_goal = now_s();
       double last_track = 0.0;
