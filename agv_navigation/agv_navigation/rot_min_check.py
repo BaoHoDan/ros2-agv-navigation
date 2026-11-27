@@ -20,7 +20,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Int8
 
-from agv_navigation.common import RUN_DIR, find_node, get_remote_params, stamp_str, table, wait_node, wrap, yaw_from_quat
+from agv_navigation.common import stop_spin_and_exit, RUN_DIR, find_node, get_remote_params, stamp_str, table, wait_node, wrap, yaw_from_quat
 
 
 class RotCheck(Node):
@@ -76,7 +76,8 @@ def main():
     n = RotCheck()
     ex = SingleThreadedExecutor()
     ex.add_node(n)
-    threading.Thread(target=ex.spin, daemon=True).start()
+    th = threading.Thread(target=ex.spin, daemon=True)
+    th.start()
 
     def finish(code):
         n.cmd = None
@@ -85,9 +86,7 @@ def main():
             n.cmd_pub.publish(Twist())
             n.mode_pub.publish(Int8(data=1))
             time.sleep(0.05)
-        ex.shutdown()
-        n.destroy_node()
-        rclpy.try_shutdown()
+        stop_spin_and_exit(ex, th, n, code)
         return code
 
     t_end = time.time() + 8.0          # chờ DDS discovery + tin /imu/status đầu tiên

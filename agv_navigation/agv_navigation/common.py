@@ -155,3 +155,29 @@ def table(rows, headers):
     sep = '|' + '|'.join('-' * (w + 2) for w in widths) + '|'
     body = ['| ' + ' | '.join(str(c).ljust(w) for c, w in zip(r, widths)) + ' |' for r in rows]
     return '\n'.join([line, sep] + body)
+
+
+def stop_spin_and_exit(ex, thread, node, code=0):
+    """Dừng executor chạy ở luồng nền rồi thoát tiến trình.
+
+    Với rmw_cyclonedds_cpp (cấu hình trên Pi), Python dọn dẹp lúc thoát khi luồng spin vẫn còn trong lệnh chờ DDS
+    làm hiện 'terminate called without an active exception' + Aborted (chỉ là lỗi lúc thoát, mọi kết quả đã lưu).
+    Ở đây: dừng executor, đánh thức lệnh chờ (try_shutdown), chờ luồng kết thúc, rồi thoát ngay bằng os._exit
+    để bỏ qua bước dọn dẹp gây lỗi. Chỉ gọi khi đã ghi xong file kết quả.
+    """
+    import sys
+    import rclpy
+    try:
+        ex.shutdown(timeout_sec=2.0)
+    except Exception:  # noqa: BLE001
+        pass
+    rclpy.try_shutdown()
+    if thread is not None:
+        thread.join(timeout=2.0)
+    try:
+        node.destroy_node()
+    except Exception:  # noqa: BLE001
+        pass
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(int(code))

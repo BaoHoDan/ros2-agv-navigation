@@ -22,7 +22,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32MultiArray, Int8
 
-from agv_navigation.common import RUN_DIR, get_remote_params, stamp_str, table, wait_node
+from agv_navigation.common import stop_spin_and_exit, RUN_DIR, get_remote_params, stamp_str, table, wait_node
 
 R, L = 0.035, 0.2625
 
@@ -83,7 +83,8 @@ def main():
     n = Tester()
     ex = SingleThreadedExecutor()
     ex.add_node(n)
-    threading.Thread(target=ex.spin, daemon=True).start()
+    th = threading.Thread(target=ex.spin, daemon=True)
+    th.start()
     rows = []
 
     def finish(code):
@@ -94,9 +95,7 @@ def main():
             n.pause_pub.publish(Bool(data=False))
             time.sleep(0.05)
         time.sleep(0.2)
-        ex.shutdown()
-        n.destroy_node()
-        rclpy.try_shutdown()
+        stop_spin_and_exit(ex, th, n, code)
         return code
 
     print('Kiểm tra điều kiện ...')

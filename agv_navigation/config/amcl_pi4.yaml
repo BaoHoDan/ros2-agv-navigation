@@ -38,9 +38,11 @@ amcl:
     alpha4: 0.05
     alpha5: 0.2
 
-    # Số hạt (mặc định Nav2). AMCL chỉ tính khi xe di chuyển nên Pi 4 chịu được.
-    max_particles: 2000
-    min_particles: 500
+    # Số hạt. v1.1.2 (27/11): 2000 -> 1000 để giảm CPU (lượt Nav2 L2 đầu tiên: CPU tb 77%, ngưỡng 75%).
+    # Chạy lại AMCL trên bag thật amcl_test2 (A->B->A): 1000 hạt lệch max 12 cm, về A lệch 5 cm
+    # (2000 hạt: 11 cm / 8 cm) -> độ chính xác như cũ.
+    max_particles: 1000
+    min_particles: 300
     pf_err: 0.05
     pf_z: 0.99
     resample_interval: 1

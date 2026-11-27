@@ -27,7 +27,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformListener
 
-from agv_navigation.common import RUN_DIR, find_node, get_remote_params, sensor_qos, stamp_str, table, wrap, \
+from agv_navigation.common import stop_spin_and_exit, RUN_DIR, find_node, get_remote_params, sensor_qos, stamp_str, table, wrap, \
     yaw_from_quat
 
 
@@ -279,9 +279,7 @@ def main():
     with open(path, 'w', encoding='utf-8') as f:
         f.write(md + '\n')
     print(f'\nĐã lưu: {path}')
-    ex.shutdown()
-    node.destroy_node()
-    rclpy.shutdown()
+    stop_spin_and_exit(ex, th, node, 0)
 
 
 if __name__ == '__main__':
