@@ -51,7 +51,9 @@
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/float32.hpp"
 #include "std_msgs/msg/int8.hpp"
+#include "std_msgs/msg/string.hpp"
 #include "tf2/exceptions.h"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
@@ -271,6 +273,9 @@ public:
     declare_parameter<std::string>("out_dir", "~/agv_runs");
     declare_parameter<double>("goal_timeout", 180.0);
     declare_parameter<std::string>("label", "");
+    declare_parameter<double>("max_start_dist", 0.30);     // xe phải đứng gần điểm start (theo AMCL)
+    declare_parameter<bool>("allow_far_start", false);     // true: cho xuất phát chỗ khác (chỉ khi cố ý)
+    declare_parameter<bool>("require_loc_ok", true);       // nav_mode_gate phải báo định vị OK mới chạy
 
     client = rclcpp_action::create_client<NavigateToPose>(this, "navigate_to_pose");
     tf_buffer = std::make_shared<tf2_ros::Buffer>(get_clock(), tf2::durationFromSec(10.0));
@@ -288,8 +293,27 @@ public:
     gate_sub_ = create_subscription<std_msgs::msg::Bool>(
       "/agv/nav_gate_active", 10, [this](std_msgs::msg::Bool::ConstSharedPtr m) {
         gate_active = m->data;
-        if (m->data) {gate_seen_true = true;}
+        if (m->data) {
+          gate_seen_true = true;
+          gate_false_t = -1.0;
+        } else if (gate_false_t < 0.0) {
+          gate_false_t = now_s();
+        }
       });
+    auto latched = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
+    reason_sub_ = create_subscription<std_msgs::msg::String>(
+      "/agv/nav_gate_reason", latched, [this](std_msgs::msg::String::ConstSharedPtr m) {
+        std::lock_guard<std::mutex> lk(lock);
+        gate_reason_ = m->data;
+      });
+    loc_sub_ = create_subscription<std_msgs::msg::String>(
+      "/agv/loc_status", latched, [this](std_msgs::msg::String::ConstSharedPtr m) {
+        std::lock_guard<std::mutex> lk(lock);
+        loc_status_ = m->data;
+        loc_seen = true;
+      });
+    match_sub_ = create_subscription<std_msgs::msg::Float32>(
+      "/agv/loc_match", 10, [this](std_msgs::msg::Float32::ConstSharedPtr m) {loc_match = m->data;});
     ext_sub_ = create_subscription<std_msgs::msg::Bool>(
       "/external_pause_request", 10, [this](std_msgs::msg::Bool::ConstSharedPtr m) {
         ext_pause = m->data ? 1 : 0;
@@ -328,6 +352,21 @@ public:
     std::lock_guard<std::mutex> lk(lock);
     return reason_;
   }
+  std::string gate_reason()
+  {
+    std::lock_guard<std::mutex> lk(lock);
+    return gate_reason_;
+  }
+  std::string loc_status()
+  {
+    std::lock_guard<std::mutex> lk(lock);
+    return loc_status_;
+  }
+  double gate_false_for() const
+  {
+    const double t = gate_false_t;
+    return t < 0.0 ? 0.0 : now_s() - t;
+  }
 
   rclcpp_action::Client<NavigateToPose>::SharedPtr client;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer;
@@ -337,7 +376,8 @@ public:
   std::atomic<bool> nav_pause{false}, watch_ext{false}, paused{false}, imu_seen{false};
   std::atomic<bool> gate_active{false}, gate_seen_true{false}, measuring{false};
   std::atomic<int> ext_pause{-1};
-  std::atomic<double> ext_t{0.0}, speed{0.0};
+  std::atomic<double> ext_t{0.0}, speed{0.0}, gate_false_t{-1.0}, loc_match{-1.0};
+  std::atomic<bool> loc_seen{false};
   double min_clear{std::numeric_limits<double>::infinity()};    // bảo vệ bằng lock
 
 private:
@@ -395,6 +435,9 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr gate_sub_, ext_sub_, pause_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr reason_sub_, loc_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr match_sub_;
+  std::string gate_reason_, loc_status_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 
@@ -478,13 +521,35 @@ public:
     if (n_->paused) {
       std::cout << "Đang PAUSE (" << n_->pause_reason() << ") - xe sẽ chờ tới khi được phép chạy." << std::endl;
     }
+    const std::string fix = "-> Đưa xe về khít băng keo " + start_ + ", chạy: ros2 run agv_navigation set_pose " +
+      start_ + " , lái chậm ~1 m rồi về lại, ros2 run agv_navigation check_localization " + start_ +
+      " phải ĐẠT, rồi chạy lại demo_runner.";
+    if (n_->get_parameter("require_loc_ok").as_bool()) {
+      std::cout << "Kiểm tra định vị (nav_mode_gate: odom không reset, laser khớp bản đồ) ..." << std::endl;
+      const std::string ls = wait_loc_ok(8.0);
+      if (!n_->loc_seen) {
+        std::cout << "CẢNH BÁO: không nhận /agv/loc_status (nav_mode_gate bản cũ?) - bỏ qua kiểm tra định vị"
+                  << std::endl;
+      } else if (ls != "OK") {
+        throw SetupError("LỖI ĐỊNH VỊ: " + ls + "\n" + fix);
+      } else {
+        std::cout << "Định vị OK: laser khớp bản đồ " << fmt("%.0f", n_->loc_match * 100) << "%" << std::endl;
+      }
+    }
     auto here = n_->robot_pose();
     const auto & s = poses_[start_];
     if (here) {
-      double d0 = std::hypot(here->x - s.x, here->y - s.y);
-      if (d0 > 0.30) {
+      const double d0 = std::hypot(here->x - s.x, here->y - s.y);
+      const double dmax = n_->get_parameter("max_start_dist").as_double();
+      if (d0 > dmax) {
+        if (!n_->get_parameter("allow_far_start").as_bool()) {
+          throw SetupError(
+                  "LỖI: theo AMCL xe đang cách điểm " + start_ + " " + fmt("%.2f", d0) + " m (> " + fmt("%.2f", dmax) +
+                  " m): xe chưa đứng ở " + start_ + " hoặc AMCL đã lạc.\n" + fix +
+                  "\n   (Cố ý xuất phát chỗ khác: thêm -p allow_far_start:=true)");
+        }
         std::cout << "CẢNH BÁO: xe đang cách điểm " << start_ << " " << fmt("%.2f", d0)
-                  << " m (theo AMCL). Lượt đầu sẽ đi từ chỗ hiện tại." << std::endl;
+                  << " m (theo AMCL), allow_far_start = true: lượt đầu đi từ chỗ hiện tại." << std::endl;
       }
     }
     const auto label = n_->get_parameter("label").as_string();
@@ -498,7 +563,7 @@ public:
     const int runs = static_cast<int>(n_->get_parameter("runs").as_int());
     const bool rt = n_->get_parameter("round_trip").as_bool();
     const double pb = n_->get_parameter("pause_between").as_double();
-    for (int k = 1; k <= runs && !g_stop; ++k) {
+    for (int k = 1; k <= runs && !g_stop && !abort_all_; ++k) {
       note_.clear();
       if (n_->get_parameter("prompt_between").as_bool()) {
         std::cout << "\nLượt " << k << ": đặt / đổi thùng (xe đang ở " << start_
@@ -510,7 +575,7 @@ public:
       if (g_stop) {break;}
       bag_start("luot_" + std::to_string(k));
       const auto st = leg(k, start_, goal_);
-      if (rt && !g_stop && st == "ĐẾN NƠI") {
+      if (rt && !g_stop && !abort_all_ && st == "ĐẾN NƠI") {
         sleep_s(pb);
         leg(k, goal_, start_);
       }
@@ -567,6 +632,20 @@ private:
         poses_[it->first.as<std::string>()] = P{v["x"].as<double>(), v["y"].as<double>(), v["yaw"].as<double>()};
       }
     }
+  }
+
+  // Chờ nav_mode_gate báo định vị "OK" (tối đa timeout giây). Trả về trạng thái cuối cùng.
+  std::string wait_loc_ok(double timeout)
+  {
+    const double t_end = now_s() + timeout;
+    std::string ls;
+    while (!g_stop) {
+      ls = n_->loc_status();
+      if (n_->loc_seen && ls == "OK") {break;}
+      if (now_s() > t_end) {break;}
+      sleep_s(0.2);
+    }
+    return ls.empty() ? "chưa nhận trạng thái định vị" : ls;
   }
 
   std::string find_node(const std::string & wanted)
@@ -655,6 +734,15 @@ private:
   std::string leg(int run, const std::string & src, const std::string & dst)
   {
     std::cout << "\n=== Lượt " << run << ": " << src << "->" << dst << " ===" << std::endl;
+    std::string extra;
+    if (n_->get_parameter("require_loc_ok").as_bool() && n_->loc_seen) {
+      const std::string ls = wait_loc_ok(5.0);
+      if (ls != "OK") {
+        std::cout << "  KHÔNG chạy chặng này - định vị không tin được: " << ls << std::endl;
+        abort_all_ = true;
+        extra = ls;
+      }
+    }
     mon_.start();
     const double t0 = now_s();
     int pauses = 0, recov = 0;
@@ -667,6 +755,7 @@ private:
       n_->min_clear = std::numeric_limits<double>::infinity();
     }
     n_->measuring = true;
+    if (abort_all_) {status = "ĐỊNH VỊ LỖI";}
     while (status.empty() && !g_stop) {
       if (n_->paused && !g_stop) {std::cout << "  chờ được phép chạy (" << n_->pause_reason() << ") ..." << std::endl;}
       while (n_->paused && !g_stop) {sleep_s(0.2);}
@@ -694,10 +783,11 @@ private:
           last_track = now;
         }
         if (!n_->gate_seen_true && now - t_goal > 3.0) {
-          std::cout << "  nav_mode_gate KHÔNG cho Nav2 lái (App lái đang kết nối? control_source != 0?) "
-                    << "-> huỷ goal. Xem log của bringup.launch.py" << std::endl;
+          extra = n_->gate_reason();
+          std::cout << "  nav_mode_gate KHÔNG cho Nav2 lái: " << extra << " -> huỷ goal" << std::endl;
           cancel_and_stop(gs);
           status = "GATE CHẶN";
+          abort_all_ = true;
           break;
         }
         if (n_->paused) {
@@ -710,6 +800,15 @@ private:
           std::cout << "  xe dừng sau " << fmt("%.2f", stop_times.back()) << " s" << std::endl;
           if (!n_->get_parameter("resume_after_pause").as_bool()) {status = "PAUSE"; break;}
           resend = true;      // vòng ngoài chờ nhả pause rồi gửi lại goal
+          break;
+        }
+        if (n_->gate_seen_true && !n_->gate_active && n_->gate_false_for() > 1.0 && !gs->is_done()) {
+          // gate ngừng giữ 0x07 giữa chặng (định vị hỏng, odom reset, App kết nối ...): xe đã tự dừng, huỷ goal
+          extra = n_->gate_reason();
+          std::cout << "  nav_mode_gate NGỪNG cho Nav2 lái giữa chặng: " << extra << " -> huỷ goal, dừng" << std::endl;
+          cancel_and_stop(gs);
+          status = "GATE CHẶN";
+          abort_all_ = true;
           break;
         }
         if (now - t0 > timeout) {
@@ -762,7 +861,8 @@ private:
     std::string stops;
     for (double x : stop_times) {stops += (stops.empty() ? "" : " ") + fmt("%.2f", x);}
     std::vector<std::string> row = {
-      std::to_string(run), src + "->" + dst, status, note_, fmt("%.1f", dur), fmt("%.1f", e_xy * 100),
+      std::to_string(run), src + "->" + dst, status, note_ + (extra.empty() ? "" : (note_.empty() ? "" : "; ") + extra),
+      fmt("%.1f", dur), fmt("%.1f", e_xy * 100),
       fmt("%.1f", e_yaw), fmt("%.1f", clear * 100), fmt("%.1f", dev * 100), fmt("%.2f", dist),
       std::to_string(recov), std::to_string(pauses), stops, fmt("%.1f", u.cpu_avg), fmt("%.1f", u.cpu_max),
       fmt("%.1f", u.tool_avg), fmt("%.1f", u.cpu_avg - u.tool_avg), fmt("%.0f", u.ram_max), fmt("%.1f", u.temp_max)};
@@ -835,6 +935,7 @@ private:
   std::vector<std::vector<std::string>> rows_;
   std::vector<double> ok_xy_, ok_yaw_, ok_t_, clears_, nav_cpu_;
   std::atomic<pid_t> bag_pid_{0};
+  bool abort_all_{false};
   Monitor mon_;
   std::mutex gm_;
   std::shared_ptr<GoalState> cur_;

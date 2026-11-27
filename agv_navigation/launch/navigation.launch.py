@@ -11,7 +11,7 @@ Bỏ smoother_server và waypoint_follower (demo không dùng) cho nhẹ CPU.
 """
 import os
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, SetEnvironmentVariable
 from launch.substitutions import LaunchConfiguration
@@ -40,6 +40,17 @@ def launch_setup(context):
                    'min_velocity': [-0.10, 0.0, -w_max]}
     behav_over = {'max_rotational_vel': round(min(0.6, w_max), 3)}
     lifecycle_nodes = ['controller_server', 'planner_server', 'behavior_server', 'bt_navigator', 'velocity_smoother']
+    # v1.2: nav_mode_gate bản C++ (agv_nav_cpp) - cùng tên node / topic / tham số, nhẹ CPU hơn bản Python.
+    # Terminal mở TRƯỚC khi cài gói chưa thấy agv_nav_cpp: thay vì làm cả launch sập, dùng tạm bản Python (cùng hành vi).
+    try:
+        get_package_share_directory('agv_nav_cpp')
+        gate_pkg, gate_msg = 'agv_nav_cpp', []
+    except PackageNotFoundError:
+        gate_pkg = 'agv_navigation'
+        gate_msg = [LogInfo(msg='CẢNH BÁO: không thấy gói agv_nav_cpp (terminal chưa source lại sau khi cài?) -> dùng '
+                                'nav_mode_gate bản Python. Sửa: source ~/auto_nav_ws/install/setup.bash')]
+    gate = Node(package=gate_pkg, executable='nav_mode_gate', name='nav_mode_gate', output='screen',
+                parameters=[common])
     return [
         LogInfo(msg=f'Nav2: tốc độ danh định {speed:.2f} m/s, quay tối đa {w_max:.2f} rad/s, lệnh ra {nav_cmd}'),
         Node(package='nav2_controller', executable='controller_server', output='screen',
@@ -57,10 +68,8 @@ def launch_setup(context):
              output='screen',
              parameters=[{'use_sim_time': use_sim, 'autostart': autostart, 'node_names': lifecycle_nodes,
                           'bond_timeout': 4.0}]),
-        # v1.2: nav_mode_gate bản C++ (agv_nav_cpp) - cùng tên node / topic / tham số, nhẹ CPU hơn bản Python
-        Node(package='agv_nav_cpp', executable='nav_mode_gate', name='nav_mode_gate', output='screen',
-             parameters=[common]),
-    ]
+        gate,
+    ] + gate_msg
 
 
 def generate_launch_description():

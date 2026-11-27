@@ -23,7 +23,7 @@ find_package(yaml_cpp_vendor REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 add_executable(nav_mode_gate src/nav_mode_gate.cpp)
-ament_target_dependencies(nav_mode_gate rclcpp std_msgs action_msgs)
+ament_target_dependencies(nav_mode_gate rclcpp std_msgs action_msgs nav_msgs sensor_msgs geometry_msgs tf2 tf2_ros)
 
 add_executable(demo_runner src/demo_runner.cpp)
 ament_target_dependencies(demo_runner rclcpp rclcpp_action std_msgs sensor_msgs nav_msgs geometry_msgs
