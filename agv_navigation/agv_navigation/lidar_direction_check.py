@@ -54,12 +54,14 @@ class DirCheck(Node):
         poly = padded(FOOTPRINT, 0.05)
         bearings, dists = [], []
         start = self.count
+        seen = start
         t_end = time.time() + 10.0
         while self.count - start < n_scans and time.time() < t_end:
             rclpy.spin_once(self, timeout_sec=0.1)
             m = self.latest
-            if m is None:
+            if m is None or self.count == seen:     # chỉ xử lý scan mới
                 continue
+            seen = self.count
             for i, r in enumerate(m.ranges):
                 if not math.isfinite(r) or r < m.range_min or r > m.range_max:
                     continue
@@ -85,6 +87,9 @@ def main():
     node = DirCheck()
     tol = float(node.get_parameter('tolerance_deg').value)
     rows = []
+    t_end = time.time() + 3.0          # nhận /tf_static trước khi tra TF
+    while time.time() < t_end:
+        rclpy.spin_once(node, timeout_sec=0.1)
     try:
         node.laser_tf()
     except Exception:  # noqa: BLE001
