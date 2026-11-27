@@ -108,6 +108,23 @@ robot_main_controller:
     # bật lại true khi chạy cùng safety_monitor_node / Node-RED)
     use_external_safety: false
 
+    # --- [BƯỚC 6] Mode 0x07 (Nav2) - chỉ có tác dụng khi robot_mode = 7 ---
+    nav_cmd_topic: "/nav2/cmd_vel"     # geometry_msgs/Twist từ velocity_smoother của Nav2
+    nav_cmd_timeout: 0.5               # s, watchdog: quá hạn không có lệnh Nav2 -> wL = wR = 0
+    nav_odom_timeout: 0.3              # s, /odom/filtered cũ hơn -> dừng
+    nav_scan_topic: "/scan"
+    nav_scan_timeout: 0.5              # s, /scan cũ hơn -> dừng (mất LiDAR)
+    nav_mode_timeout: 1.0              # s, không còn robot_mode = 7 (nav_mode_gate) -> về 0x01
+    nav_v_max: 0.30                    # m/s, kẹp tuyệt đối cho Nav2
+    nav_w_max: 0.75                    # rad/s, = w_max
+    nav_w_min_turn: 0.0                # rad/s, xoay tại chỗ tối thiểu (0 = tắt); đo bằng rot_min_check rồi điền
+    nav_wheel_max: 0.0                 # rad/s mỗi bánh (0 = không giới hạn thêm)
+    nav_pause_topic: "/agv/nav_pause"  # std_msgs/Bool, true = dừng (demo_runner / người vận hành)
+    # true: mode 0x07 tuân thủ external_pause_request (camera/MQTT), kể cả khi mất tín hiệu > 1 s.
+    # Nếu thử Nav2 KHÔNG có hệ camera proximity: đổi thành false (ghi vào biên bản), khi đó an toàn
+    # dựa vào nút dừng khẩn cấp, Nav2 tránh vật cản, các watchdog ở trên và tốc độ thấp.
+    nav_use_external_pause: true
+
 ekf_fusion_node:
   ros__parameters:
     # Thông số cơ khí

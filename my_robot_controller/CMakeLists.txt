@@ -44,6 +44,15 @@ ament_target_dependencies(scan_filter_node
   sensor_msgs
 )
 
+# [BƯỚC 6] Mode 0x07 (Nav2): header nav_cmd_adapter.hpp + kiểm thử không cần ROS
+target_include_directories(robot_main_controller PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_executable(test_nav_cmd_adapter test/test_nav_cmd_adapter.cpp)
+target_include_directories(test_nav_cmd_adapter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(BUILD_TESTING)
+  enable_testing()
+  add_test(NAME test_nav_cmd_adapter COMMAND test_nav_cmd_adapter)
+endif()
+
 # 4. Cài đặt các file thực thi vào thư mục lib để dùng được lệnh 'ros2 run'
 install(TARGETS
   ekf_fusion_node

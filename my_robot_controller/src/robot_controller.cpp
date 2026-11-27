@@ -7,8 +7,12 @@
 #include "std_msgs/msg/int8.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "geometry_msgs/msg/twist.hpp"          // [BƯỚC 6] lệnh vận tốc Nav2 (mode 0x07)
+#include "sensor_msgs/msg/laser_scan.hpp"       // [BƯỚC 6] theo dõi LiDAR còn sống (mode 0x07)
+#include "my_robot_controller/nav_cmd_adapter.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Matrix3x3.h>
+#include <string>
 
 using namespace std::chrono_literals;
 
@@ -54,6 +58,32 @@ public:
         this->declare_parameter<bool>("use_external_safety", true); // Mặc định là bật (true)
         this->get_parameter("use_external_safety", use_external_safety_);
 
+        // --- [BƯỚC 6] MODE 0x07 (NAV2): tham số, giá trị mặc định là giá trị an toàn ---
+        const std::string nav_cmd_topic = this->declare_parameter<std::string>("nav_cmd_topic", "/nav2/cmd_vel");
+        const std::string nav_scan_topic = this->declare_parameter<std::string>("nav_scan_topic", "/scan");
+        const std::string nav_pause_topic = this->declare_parameter<std::string>("nav_pause_topic", "/agv/nav_pause");
+        nav_odom_timeout_ = this->declare_parameter<double>("nav_odom_timeout", 0.3);   // odom cũ hơn -> dừng
+        nav_scan_timeout_ = this->declare_parameter<double>("nav_scan_timeout", 0.5);   // LiDAR cũ hơn -> dừng
+        nav_mode_timeout_ = this->declare_parameter<double>("nav_mode_timeout", 1.0);   // không còn robot_mode=7 -> 0x01
+        nav_use_external_pause_ = this->declare_parameter<bool>("nav_use_external_pause", true);
+        {
+            agv::Nav2CmdAdapter::Params np;
+            np.wheel_radius = R;
+            np.half_track = L;
+            np.v_max = this->declare_parameter<double>("nav_v_max", 0.30);
+            np.w_max = this->declare_parameter<double>("nav_w_max", 0.75);
+            np.timeout = this->declare_parameter<double>("nav_cmd_timeout", 0.5);       // watchdog lệnh Nav2
+            // xoay tại chỗ chậm hơn mức này thì nâng lên (bánh thắng ma sát nghỉ); 0 = tắt.
+            // Giá trị đo bằng: ros2 run agv_navigation rot_min_check (Bước 7)
+            np.w_min_turn = this->declare_parameter<double>("nav_w_min_turn", 0.0);
+            np.wheel_max = this->declare_parameter<double>("nav_wheel_max", 0.0);       // rad/s mỗi bánh, 0 = không giới hạn thêm
+            nav_adapter_.setParams(np);
+            RCLCPP_INFO(this->get_logger(),
+                "MODE 0x07 (Nav2): %s, v<=%.2f m/s, w<=%.2f rad/s, watchdog %.2f s, w_min_turn %.2f rad/s, external_pause %s",
+                nav_cmd_topic.c_str(), np.v_max, np.w_max, np.timeout, np.w_min_turn,
+                nav_use_external_pause_ ? "BẬT" : "TẮT");
+        }
+
         // 1. Publishers
         pub_cmd_to_uart = this->create_publisher<std_msgs::msg::Float32MultiArray>("cmd_vel", 10);
         pub_telemetry = this->create_publisher<std_msgs::msg::Float32MultiArray>("telemetry_data", 10);
@@ -61,7 +91,15 @@ public:
         // 2. Subscribers
         sub_mode = this->create_subscription<std_msgs::msg::Int8>(
             "robot_mode", 10, [this](const std_msgs::msg::Int8::SharedPtr msg) {
-                this->current_state_run = msg->data;
+                // [BƯỚC 6] vào / rời mode 0x07 thì bỏ lệnh Nav2 cũ: xe đứng yên tới khi có lệnh mới
+                const uint8_t new_mode = static_cast<uint8_t>(msg->data);
+                if (new_mode == 0x07) {
+                    this->last_nav_mode_time_ = this->now();
+                    if (this->current_state_run != 0x07) { this->nav_adapter_.reset(); }
+                } else if (this->current_state_run == 0x07) {
+                    this->nav_adapter_.reset();
+                }
+                this->current_state_run = new_mode;
             });
 
         sub_manual_cmd = this->create_subscription<std_msgs::msg::Float32MultiArray>(
@@ -80,6 +118,24 @@ public:
             "external_pause_request", 10, [this](const std_msgs::msg::Bool::SharedPtr msg) {
                 this->external_pause_requested_ = msg->data;
                 this->last_safety_msg_time_ = this->now(); // [MỚI] Ghi nhận thời điểm nhận tín hiệu
+            });
+
+        // [BƯỚC 6] MODE 0x07: lệnh Twist của Nav2, lệnh dừng cục bộ, nhịp LiDAR
+        last_nav_mode_time_ = this->now();
+        last_odom_time_ = this->now();
+        last_scan_time_ = this->now();
+        sub_nav_cmd = this->create_subscription<geometry_msgs::msg::Twist>(
+            nav_cmd_topic, 10, [this](const geometry_msgs::msg::Twist::SharedPtr msg) {
+                this->nav_adapter_.onTwist(msg->linear.x, msg->angular.z, this->steady_clock_.now().seconds());
+            });
+        sub_nav_pause = this->create_subscription<std_msgs::msg::Bool>(
+            nav_pause_topic, 10, [this](const std_msgs::msg::Bool::SharedPtr msg) {
+                this->nav_pause_requested_ = msg->data;
+            });
+        sub_scan = this->create_subscription<sensor_msgs::msg::LaserScan>(
+            nav_scan_topic, rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::LaserScan::SharedPtr) {
+                this->last_scan_time_ = this->now();
+                this->has_scan_ = true;
             });
 
         // 3. Timer (50Hz)
@@ -103,6 +159,8 @@ private:
     }
 
     void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
+        last_odom_time_ = this->now();  // [BƯỚC 6] mode 0x07 dừng nếu odom bị cũ
+        has_odom_ = true;
         // 1. Lấy vị trí thực tế
         current_x = msg->pose.pose.position.x;
         current_y = msg->pose.pose.position.y;
@@ -232,6 +290,35 @@ private:
         return {speed_l, speed_r};
     }
 
+    // ====================================================================
+    // [BƯỚC 6] THUẬT TOÁN 3: NAV2 (Mode 0x07)
+    // Nhận Twist (v, w) của Nav2 trên /nav2/cmd_vel -> kẹp -> wL, wR theo đúng công thức của xe.
+    // Chỉ cho bánh quay khi đủ điều kiện; thiếu một điều kiện thì trả {0, 0}.
+    // ====================================================================
+    WheelSpeeds compute_nav2(const rclcpp::Time & now) {
+        const char * block = nullptr;
+        const agv::WheelCmd cmd = nav_adapter_.compute(steady_clock_.now().seconds());
+        if (!cmd.active) {
+            block = nullptr;  // không có lệnh Nav2 mới (watchdog nav_cmd_timeout) -> đứng yên, không cần cảnh báo
+        } else if (!has_odom_ || (now - last_odom_time_).seconds() > nav_odom_timeout_) {
+            block = "mất /odom/filtered";
+        } else if (!has_scan_ || (now - last_scan_time_).seconds() > nav_scan_timeout_) {
+            block = "mất /scan (LiDAR)";
+        } else if (nav_pause_requested_) {
+            block = "nav_pause = true";
+        } else if (nav_use_external_pause_ &&
+                   (external_pause_requested_ || (now - last_safety_msg_time_).seconds() > 1.0)) {
+            block = "external_pause_request (camera/MQTT) đang dừng hoặc mất tín hiệu";
+        } else {
+            return {static_cast<float>(cmd.wl), static_cast<float>(cmd.wr)};
+        }
+        if (block != nullptr) {
+            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                "MODE 0x07 DỪNG: %s", block);
+        }
+        return {0.0f, 0.0f};
+    }
+
     // --- LOGIC CHÍNH ---
     void control_loop() {
         float final_v_l = 0.0;
@@ -239,7 +326,15 @@ private:
         float target_id = 1.0; 
         auto now = this->now();
 
-        if ((now - last_manual_time).seconds() > 1.0) { current_state_run = 0x01; }
+        if (current_state_run == 0x07) {
+            // [BƯỚC 6] mode 0x07 không dùng cmd_vel_manual: có watchdog riêng (nav_cmd_timeout) và
+            // tự về 0x01 khi không còn ai giữ robot_mode = 7 (nav_mode_gate phát 10 Hz khi có goal)
+            if ((now - last_nav_mode_time_).seconds() > nav_mode_timeout_) {
+                current_state_run = 0x01;
+                nav_adapter_.reset();
+                RCLCPP_WARN(this->get_logger(), "MODE 0x07: không còn robot_mode = 7 -> về 0x01 (dừng)");
+            }
+        } else if ((now - last_manual_time).seconds() > 1.0) { current_state_run = 0x01; }
 
         // ========================================================================
         // TẦNG KIỂM SOÁT AN TOÀN CAO NHẤT (OVERRIDE TUYỆT ĐỐI)
@@ -304,6 +399,11 @@ private:
                             { WheelSpeeds ws = compute_point_to_point(0.0, 0.0, 0.0); final_v_l = ws.left; final_v_r = ws.right; if (final_v_l == 0.0 && final_v_r == 0.0) target_id = 1.0; break; }
                         case 0x06: 
                             { WheelSpeeds ws = compute_point_to_point(set_x, set_y, set_theta); final_v_l = ws.left; final_v_r = ws.right; if (final_v_l == 0.0 && final_v_r == 0.0) target_id = 1.0; break; }
+                        case 0x07: // [BƯỚC 6] NAV2
+                            { WheelSpeeds ws = compute_nav2(now); final_v_l = ws.left; final_v_r = ws.right;
+                              if (final_v_l == 0.0 && final_v_r == 0.0) target_id = 1.0;
+                              target_goal_x = current_x; target_goal_y = current_y; target_goal_theta = current_yaw;
+                              break; }
                         default: 
                             final_v_l = 0.0f; final_v_r = 0.0f; target_id = 1.0; break;
                     }
@@ -383,6 +483,18 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     bool use_external_safety_ = true;
+
+    // [BƯỚC 6] MODE 0x07 (NAV2)
+    agv::Nav2CmdAdapter nav_adapter_;
+    rclcpp::Clock steady_clock_{RCL_STEADY_TIME};   // watchdog lệnh Nav2 không bị ảnh hưởng khi chỉnh giờ
+    double nav_odom_timeout_ = 0.3, nav_scan_timeout_ = 0.5, nav_mode_timeout_ = 1.0;
+    bool nav_use_external_pause_ = true;
+    bool nav_pause_requested_ = false;
+    bool has_odom_ = false, has_scan_ = false;
+    rclcpp::Time last_nav_mode_time_, last_odom_time_, last_scan_time_;
+    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_nav_cmd;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_nav_pause;
+    rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_scan;
 };
 
 int main(int argc, char** argv) {
