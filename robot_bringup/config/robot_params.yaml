@@ -123,7 +123,7 @@ robot_main_controller:
     # true: mode 0x07 tuân thủ external_pause_request (camera/MQTT), kể cả khi mất tín hiệu > 1 s.
     # Nếu thử Nav2 KHÔNG có hệ camera proximity: đổi thành false (ghi vào biên bản), khi đó an toàn
     # dựa vào nút dừng khẩn cấp, Nav2 tránh vật cản, các watchdog ở trên và tốc độ thấp.
-    nav_use_external_pause: true
+    nav_use_external_pause: false
 
 ekf_fusion_node:
   ros__parameters:
