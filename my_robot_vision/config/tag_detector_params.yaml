@@ -39,3 +39,9 @@ tag_detector_node:
     # Trạng thái mặc định
     enabled_on_start: false
     publish_debug_image: false
+    # [v1.4 AGV] Xem camera trên RViz qua Wi-Fi (launch: preview_enable:=true publish_tag_tf:=true)
+    preview_enable: false
+    preview_rate_hz: 5.0        # khung/giây gửi lên RViz
+    preview_scale: 0.5          # 1280x720 -> 640x360
+    preview_jpeg_quality: 60    # ~30-50 KB/khung -> ~0.2 MB/s qua Wi-Fi
+    publish_tag_tf: false

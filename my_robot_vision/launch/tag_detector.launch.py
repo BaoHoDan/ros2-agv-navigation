@@ -18,6 +18,8 @@ def generate_launch_description():
     cam_pitch_rad = LaunchConfiguration('cam_pitch_rad')
     enabled_on_start = LaunchConfiguration('enabled_on_start')
     publish_debug_image = LaunchConfiguration('publish_debug_image')
+    preview_enable = LaunchConfiguration('preview_enable')      # [v1.4 AGV] ảnh nhỏ nén JPEG cho RViz qua Wi-Fi
+    publish_tag_tf = LaunchConfiguration('publish_tag_tf')      # [v1.4 AGV] TF base_link -> tag_<id>
 
     # 1) Static TF: base_link -> camera_link (REP-103: +X tiến, +Y trái, +Z lên)
     tf_base_to_camera = Node(
@@ -66,6 +68,8 @@ def generate_launch_description():
             {
                 'enabled_on_start': enabled_on_start,
                 'publish_debug_image': publish_debug_image,
+                'preview_enable': preview_enable,
+                'publish_tag_tf': publish_tag_tf,
             },
         ],
         output='screen',
@@ -78,6 +82,10 @@ def generate_launch_description():
         DeclareLaunchArgument('cam_pitch_rad', default_value='0.0'),
         DeclareLaunchArgument('enabled_on_start', default_value='false'),
         DeclareLaunchArgument('publish_debug_image', default_value='false'),
+        DeclareLaunchArgument('preview_enable', default_value='false',
+                              description='true: /tag/preview/compressed (640x360 JPEG 5 Hz) de xem tren RViz'),
+        DeclareLaunchArgument('publish_tag_tf', default_value='false',
+                              description='true: phat TF base_link -> tag_<id> khi thay tag hop le'),
         tf_base_to_camera,
         tf_camera_to_optical,
         tag_detector_node,

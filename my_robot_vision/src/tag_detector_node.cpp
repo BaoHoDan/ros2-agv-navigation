@@ -16,6 +16,7 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <vision_msgs/msg/detection3_d.hpp>
@@ -28,10 +29,12 @@
 #include <tf2/LinearMath/Vector3.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
@@ -164,6 +167,21 @@ public:
         "/tag/debug_image", rclcpp::SensorDataQoS());
     }
 
+    // [v1.4 AGV] Ảnh xem trước nhỏ, nén JPEG, tốc độ thấp để xem trên RViz qua Wi-Fi (ảnh gốc 1280x720 thô
+    // ~2.7 MB/khung, Wi-Fi không chở nổi). Chỉ đọc camera / nén khi có người xem (RViz đang subscribe).
+    if (preview_enable_) {
+      pub_preview_ = this->create_publisher<sensor_msgs::msg::CompressedImage>(
+        "/tag/preview/compressed", rclcpp::SensorDataQoS());
+      const auto preview_period = std::chrono::duration<double>(1.0 / std::clamp(preview_rate_hz_, 0.5, 15.0));
+      preview_timer_ = this->create_wall_timer(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(preview_period),
+        std::bind(&TagDetectorNode::onPreviewTimer, this));
+    }
+    // [v1.4 AGV] TF base_link -> tag_<id> cho tag hợp lệ (RViz hiện trục tag ở đúng chỗ trên bản đồ)
+    if (publish_tag_tf_) {
+      tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
+    }
+
     // Subscriber /tag/enable với QoS transient_local
     rclcpp::QoS enable_qos(rclcpp::KeepLast(1));
     enable_qos.transient_local().reliable();
@@ -187,10 +205,11 @@ public:
     RCLCPP_INFO(
       this->get_logger(),
       "tag_detector_node (C++) san sang | Cam %d (%dx%d, rot180=%s) | tag36h11 %.3fm | "
-      "enable=%s | debug_img=%s | rate=%.1fHz | decimate=%.2f threads=%d",
+      "enable=%s | debug_img=%s | rate=%.1fHz | decimate=%.2f threads=%d | preview=%s (%.1fHz x%.2f) | tag_tf=%s",
       camera_id_, width_, height_, rotate_180_ ? "true" : "false", tag_size_m_,
       enabled_ ? "true" : "false", publish_debug_image_ ? "true" : "false",
-      rate_hz, quad_decimate_, nthreads_);
+      rate_hz, quad_decimate_, nthreads_, preview_enable_ ? "true" : "false", preview_rate_hz_, preview_scale_,
+      publish_tag_tf_ ? "true" : "false");
   }
 
   ~TagDetectorNode() override
@@ -249,6 +268,13 @@ private:
 
     enabled_ = this->declare_parameter<bool>("enabled_on_start", false);
     publish_debug_image_ = this->declare_parameter<bool>("publish_debug_image", false);
+
+    // [v1.4 AGV] xem trên RViz (mặc định TẮT: không đổi hành vi cũ)
+    preview_enable_ = this->declare_parameter<bool>("preview_enable", false);
+    preview_rate_hz_ = this->declare_parameter<double>("preview_rate_hz", 5.0);
+    preview_scale_ = this->declare_parameter<double>("preview_scale", 0.5);          // 1280x720 -> 640x360
+    preview_jpeg_quality_ = this->declare_parameter<int>("preview_jpeg_quality", 60);
+    publish_tag_tf_ = this->declare_parameter<bool>("publish_tag_tf", false);
   }
 
   std::string resolveConfigPath(const std::string & param_path, const std::string & default_filename)
@@ -536,7 +562,8 @@ private:
     det_array_msg.header.frame_id = base_frame_;
 
     cv::Mat debug_vis;
-    if (publish_debug_image_) {
+    const bool annotate = publish_debug_image_ || preview_enable_;   // [v1.4 AGV] preview cũng vẽ khung tag
+    if (annotate) {
       debug_vis = frame.clone();
     }
 
@@ -609,7 +636,7 @@ private:
 
       const bool valid = reject_reason.empty();
 
-      if (publish_debug_image_) {
+      if (annotate) {
         const cv::Scalar box_color = valid ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 0, 255);
         for (int e = 0; e < 4; ++e) {
           cv::line(
@@ -692,6 +719,18 @@ private:
 
       det_array_msg.detections.push_back(det_msg);
 
+      if (tf_broadcaster_) {   // [v1.4 AGV]
+        geometry_msgs::msg::TransformStamped tag_tf;
+        tag_tf.header.stamp = stamp;
+        tag_tf.header.frame_id = base_frame_;
+        tag_tf.child_frame_id = "tag_" + std::to_string(tag_id);
+        tag_tf.transform.translation.x = pose_in_base.position.x;
+        tag_tf.transform.translation.y = pose_in_base.position.y;
+        tag_tf.transform.translation.z = pose_in_base.position.z;
+        tag_tf.transform.rotation = pose_in_base.orientation;
+        tf_broadcaster_->sendTransform(tag_tf);
+      }
+
       // Chon tag hop le tot nhat co trong tags.yaml de suy ra /tag/robot_pose
       if (tags_map_.find(tag_id) != tags_map_.end()) {
         if (!has_best ||
@@ -770,6 +809,12 @@ private:
       pub_debug_image_->publish(img_msg);
     }
 
+    if (preview_enable_) {   // [v1.4 AGV] onPreviewTimer dùng lại khung này (không đọc camera lần 2)
+      latest_vis_ = debug_vis;
+      latest_vis_stamp_ = stamp;
+      has_new_vis_ = true;
+    }
+
     const auto t_end = std::chrono::steady_clock::now();
     const double proc_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
     frames_in_window_++;
@@ -777,6 +822,57 @@ private:
     if (!det_array_msg.detections.empty()) {
       valid_frames_in_window_++;
     }
+  }
+
+  // [v1.4 AGV] Ảnh xem trước cho RViz: thu nhỏ + nén JPEG.
+  // Đang detect (/tag/enable = true): dùng khung onDetectTimer vừa xử lý (đã vẽ khung tag).
+  // Không detect: tự đọc 1 khung camera ở preview_rate_hz (không chạy AprilTag -> ít CPU).
+  void onPreviewTimer()
+  {
+    if (!pub_preview_ || pub_preview_->get_subscription_count() == 0) {
+      return;   // không ai xem -> không đọc camera, không nén
+    }
+    cv::Mat src;
+    rclcpp::Time stamp = this->now();
+    if (enabled_) {
+      if (!has_new_vis_ || latest_vis_.empty()) {
+        return;
+      }
+      src = latest_vis_;
+      stamp = latest_vis_stamp_;
+      has_new_vis_ = false;
+    } else {
+      if (!cap_.isOpened()) {
+        return;
+      }
+      cv::Mat frame;
+      if (!cap_.read(frame) || frame.empty()) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Preview: khong doc duoc frame.");
+        return;
+      }
+      if (rotate_180_) {
+        cv::rotate(frame, frame, cv::ROTATE_180);
+      }
+      src = frame;
+    }
+    const double scale = std::clamp(preview_scale_, 0.1, 1.0);
+    cv::Mat small;
+    if (scale < 0.999) {
+      cv::resize(src, small, cv::Size(), scale, scale, cv::INTER_AREA);
+    } else {
+      small = src;
+    }
+    std::vector<uchar> jpeg;
+    const std::vector<int> enc_params{cv::IMWRITE_JPEG_QUALITY, std::clamp(preview_jpeg_quality_, 10, 95)};
+    if (!cv::imencode(".jpg", small, jpeg, enc_params)) {
+      return;
+    }
+    sensor_msgs::msg::CompressedImage msg;
+    msg.header.stamp = stamp;
+    msg.header.frame_id = camera_optical_frame_;
+    msg.format = "bgr8; jpeg compressed bgr8";   // giống compressed_image_transport -> RViz giải nén được
+    msg.data = std::move(jpeg);
+    pub_preview_->publish(msg);
   }
 
   // Parameters
@@ -807,6 +903,15 @@ private:
   bool enabled_{false};
   bool publish_debug_image_{false};
   bool flush_frames_on_enable_{false};
+  // [v1.4 AGV] preview + TF tag
+  bool preview_enable_{false};
+  double preview_rate_hz_{5.0};
+  double preview_scale_{0.5};
+  int preview_jpeg_quality_{60};
+  bool publish_tag_tf_{false};
+  cv::Mat latest_vis_;
+  rclcpp::Time latest_vis_stamp_;
+  bool has_new_vis_{false};
 
   // Calibration & tag map
   int calib_width_{0};
@@ -832,6 +937,9 @@ private:
   rclcpp::Publisher<vision_msgs::msg::Detection3DArray>::SharedPtr pub_detections_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pub_robot_pose_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub_debug_image_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_preview_;
+  rclcpp::TimerBase::SharedPtr preview_timer_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_enable_;
   rclcpp::TimerBase::SharedPtr detect_timer_;
   rclcpp::TimerBase::SharedPtr stats_timer_;
