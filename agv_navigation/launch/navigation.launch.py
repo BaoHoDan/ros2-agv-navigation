@@ -26,6 +26,8 @@ def _truthy(s):
 
 def launch_setup(context):
     params = LaunchConfiguration('nav2_params').perform(context)
+    overrides = LaunchConfiguration('nav2_overrides').perform(context).strip()   # v1.4: lớp tham số chồng (khám phá)
+    files = [params] + ([overrides] if overrides else [])
     bt_xml = LaunchConfiguration('bt_xml').perform(context)
     nav_cmd = LaunchConfiguration('cmd_vel_topic').perform(context)
     use_sim = _truthy(LaunchConfiguration('use_sim_time').perform(context))
@@ -49,20 +51,24 @@ def launch_setup(context):
         gate_pkg = 'agv_navigation'
         gate_msg = [LogInfo(msg='CẢNH BÁO: không thấy gói agv_nav_cpp (terminal chưa source lại sau khi cài?) -> dùng '
                                 'nav_mode_gate bản Python. Sửa: source ~/auto_nav_ws/install/setup.bash')]
+    gate_params = {'match_check': _truthy(LaunchConfiguration('gate_match_check').perform(context))}
+    hint = LaunchConfiguration('gate_reset_hint').perform(context).strip()
+    if hint:
+        gate_params['reset_hint'] = hint
     gate = Node(package=gate_pkg, executable='nav_mode_gate', name='nav_mode_gate', output='screen',
-                parameters=[common])
+                parameters=[common, gate_params])
     return [
         LogInfo(msg=f'Nav2: tốc độ danh định {speed:.2f} m/s, quay tối đa {w_max:.2f} rad/s, lệnh ra {nav_cmd}'),
         Node(package='nav2_controller', executable='controller_server', output='screen',
-             parameters=[params, common, ctrl_over], remappings=[('cmd_vel', RAW_CMD)]),
+             parameters=files + [common, ctrl_over], remappings=[('cmd_vel', RAW_CMD)]),
         Node(package='nav2_planner', executable='planner_server', name='planner_server', output='screen',
-             parameters=[params, common]),
+             parameters=files + [common]),
         Node(package='nav2_behaviors', executable='behavior_server', name='behavior_server', output='screen',
-             parameters=[params, common, behav_over], remappings=[('cmd_vel', RAW_CMD)]),
+             parameters=files + [common, behav_over], remappings=[('cmd_vel', RAW_CMD)]),
         Node(package='nav2_bt_navigator', executable='bt_navigator', name='bt_navigator', output='screen',
-             parameters=[params, common, {'default_nav_to_pose_bt_xml': bt_xml}]),
+             parameters=files + [common, {'default_nav_to_pose_bt_xml': bt_xml}]),
         Node(package='nav2_velocity_smoother', executable='velocity_smoother', name='velocity_smoother',
-             output='screen', parameters=[params, common, smooth_over],
+             output='screen', parameters=files + [common, smooth_over],
              remappings=[('cmd_vel', RAW_CMD), ('cmd_vel_smoothed', nav_cmd)]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
              output='screen',
@@ -83,5 +89,10 @@ def generate_launch_description():
         DeclareLaunchArgument('w_max', default_value='0.40', description='rad/s: 0.40 cho L2, 0.75 cho L3'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('autostart', default_value='true'),
+        DeclareLaunchArgument('nav2_overrides', default_value='',
+                              description='file YAML chồng lên nav2_params (explore.launch.py dùng)'),
+        DeclareLaunchArgument('gate_match_check', default_value='true',
+                              description='nav_mode_gate: kiểm tra laser khớp bản đồ (false khi SLAM)'),
+        DeclareLaunchArgument('gate_reset_hint', default_value='', description='nav_mode_gate: cách sửa khi odom reset'),
         OpaqueFunction(function=launch_setup),
     ])

@@ -23,9 +23,13 @@ def main(argv=None):
     rclpy.init(args=argv)
     node = Node('nav_pause_cli')
     pub = node.create_publisher(Bool, '/agv/nav_pause', 10)
-    # chờ các node nghe (robot_main_controller, demo_runner) kết nối, rồi phát nhắc lại 1.5 s cho chắc
-    t_end = time.time() + 3.0
-    while pub.get_subscription_count() == 0 and time.time() < t_end:
+    # chờ TẤT CẢ node đang nghe topic (robot_main_controller, demo_runner, explorer ...) kết nối với lệnh này rồi mới
+    # phát (v1.4: trước chỉ chờ node đầu tiên -> node kết nối chậm có thể lỡ tin, thấy trong mô phỏng khám phá)
+    t_end = time.time() + 5.0
+    while time.time() < t_end:
+        want = node.count_subscribers('/agv/nav_pause')     # theo đồ thị ROS
+        if want > 0 and pub.get_subscription_count() >= want:
+            break
         time.sleep(0.05)
     t_end = time.time() + 1.5
     while time.time() < t_end:

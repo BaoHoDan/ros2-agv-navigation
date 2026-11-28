@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>agv_nav_cpp</name>
-  <version>1.3.1</version>
-  <description>Bước 7-8 (C++): nav_mode_gate (giữ robot_mode 0x07 khi có goal Nav2) và demo_runner (chạy + đo demo A-B).
+  <version>1.4.0</version>
+  <description>Bước 7-8 (C++): nav_mode_gate (giữ robot_mode 0x07 khi có goal Nav2), demo_runner (chạy + đo demo A-B) và explorer (tự khám phá môi trường mới + lưu bản đồ).
     Viết lại từ bản Python của agv_navigation để giảm CPU trên Raspberry Pi 4.</description>
   <maintainer email="agv@pi4-robot.local">agv-pi</maintainer>
   <license>Apache-2.0</license>
@@ -17,6 +17,7 @@
   <depend>action_msgs</depend>
   <depend>nav2_msgs</depend>
   <depend>lifecycle_msgs</depend>
+  <depend>visualization_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>tf2</depend>
   <depend>yaml_cpp_vendor</depend>

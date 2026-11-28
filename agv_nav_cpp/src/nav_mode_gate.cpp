@@ -72,6 +72,11 @@ public:
     scan_timeout_ = declare_parameter<double>("scan_timeout", 1.0);
     jump_m_ = declare_parameter<double>("odom_jump_m", 0.25);
     jump_rad_ = declare_parameter<double>("odom_jump_deg", 25.0) * M_PI / 180.0;
+    // v1.4: chế độ khám phá (SLAM) - bản đồ đang lớn dần nên "laser khớp bản đồ" không nói lên lạc hay không:
+    // explore.launch.py đặt match_check:=false (vẫn giữ kiểm tra odom reset, /scan, /map, TF).
+    match_check_ = declare_parameter<bool>("match_check", true);
+    reset_hint_ = declare_parameter<std::string>(
+      "reset_hint", "đưa xe về băng keo A rồi: ros2 run agv_navigation set_pose A");
     if (rate_ <= 0.0) {rate_ = 10.0;}
 
     mode_pub_ = create_publisher<std_msgs::msg::Int8>("/robot_mode", 10);
@@ -230,7 +235,9 @@ private:
     double sum = 0.0;
     for (const auto & h : hist_) {sum += h.second;}
     match_avg_ = sum / hist_.size();
-    if (!loc_lost_ && match_avg_ < lost_below_ && hist_.size() >= 5) {
+    if (!match_check_) {
+      loc_lost_ = false;
+    } else if (!loc_lost_ && match_avg_ < lost_below_ && hist_.size() >= 5) {
       loc_lost_ = true;
       RCLCPP_ERROR(
         get_logger(), "Laser chỉ khớp bản đồ %.0f%% (TB %.0f s) < %.0f%%: AMCL có thể đã LẠC -> chặn Nav2",
@@ -254,8 +261,7 @@ private:
         odom_reset_ = true;
         RCLCPP_ERROR(
           get_logger(), "/odom/filtered NHẢY %.2f m / %.0f° giữa 2 tin (agv.service / ekf vừa khởi động lại?). "
-          "AMCL không còn tin được -> chặn Nav2. Đưa xe về băng keo A rồi: ros2 run agv_navigation set_pose A",
-          d, dth * 180.0 / M_PI);
+          "Định vị không còn tin được -> chặn Nav2. Cách sửa: %s", d, dth * 180.0 / M_PI, reset_hint_.c_str());
       }
     }
     ox_ = x; oy_ = y; oth_ = th; have_odom_ = true;
@@ -265,12 +271,12 @@ private:
   {
     char buf[300];
     if (odom_reset_) {
-      return "odom bị reset (agv.service vừa khởi động lại?) -> đưa xe về băng keo A rồi: "
-             "ros2 run agv_navigation set_pose A";
+      return "odom bị reset (agv.service vừa khởi động lại?) -> " + reset_hint_;
     }
-    if (near_.empty()) {return "chưa nhận /map (localization.launch.py có chạy không?)";}
+    if (near_.empty()) {return "chưa nhận /map (localization hoặc SLAM có chạy không?)";}
     if (now_s() - last_scan_t_ > scan_timeout_) {return "mất /scan (LiDAR)";}
-    if (!tf_ok_) {return "không tra được TF map -> laser (AMCL chưa định vị?)";}
+    if (!tf_ok_) {return "không tra được TF map -> laser (AMCL/SLAM chưa định vị?)";}
+    if (!match_check_) {return "";}
     if (hist_.size() < 5) {return "đang đo laser khớp bản đồ ...";}
     if (loc_lost_) {
       std::snprintf(
@@ -371,6 +377,8 @@ private:
 
   // định vị
   bool check_loc_{true};
+  bool match_check_{true};
+  std::string reset_hint_;
   double match_tol_{0.10}, lost_below_{0.45}, ok_above_{0.55}, window_{2.0}, scan_timeout_{1.0};
   double jump_m_{0.25}, jump_rad_{0.436};
   std::vector<uint8_t> near_;

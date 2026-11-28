@@ -18,6 +18,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
@@ -38,6 +39,10 @@ else()
   target_link_libraries(demo_runner ${YAML_CPP_LIBRARIES})
 endif()
 
-install(TARGETS nav_mode_gate demo_runner DESTINATION lib/${PROJECT_NAME})
+add_executable(explorer src/explorer.cpp)
+ament_target_dependencies(explorer rclcpp rclcpp_action std_msgs nav_msgs geometry_msgs action_msgs nav2_msgs
+  lifecycle_msgs visualization_msgs tf2_ros tf2)
+
+install(TARGETS nav_mode_gate demo_runner explorer DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

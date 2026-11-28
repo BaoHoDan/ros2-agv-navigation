@@ -1,0 +1,18 @@
+# v1.4 - chế độ KHÁM PHÁ (explore.launch.py): chồng lên nav2_params_pi4.yaml. Chế độ A->B (bringup) KHÔNG đổi.
+controller_server:
+  ros__parameters:
+    general_goal_checker:
+      xy_goal_tolerance: 0.25     # chỉ cần tới gần để LiDAR thấy vùng mới
+      yaw_goal_tolerance: 3.14    # không cần đúng hướng (LiDAR 360°) -> khỏi đứng xoay ở cuối mỗi mục tiêu
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      # Môi trường lạ, nhiều vật chưa biết: chừa thêm quanh thân xe. Lượt A->B ngày 27/11 có lúc chỉ cách bàn 5,6 cm
+      # với 0.03; 0.08 làm xe "to" thêm 5 cm mỗi bên khi kiểm tra va chạm (lối đi hẹp hơn ~0.80 m sẽ bị coi là kín).
+      footprint_padding: 0.08
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      footprint_padding: 0.08
