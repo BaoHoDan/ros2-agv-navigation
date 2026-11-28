@@ -1,0 +1,84 @@
+import math
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    pkg_share = get_package_share_directory('my_robot_vision')
+    default_params_file = os.path.join(pkg_share, 'config', 'tag_detector_params.yaml')
+
+    cam_x = LaunchConfiguration('cam_x')
+    cam_y = LaunchConfiguration('cam_y')
+    cam_z = LaunchConfiguration('cam_z')
+    cam_pitch_rad = LaunchConfiguration('cam_pitch_rad')
+    enabled_on_start = LaunchConfiguration('enabled_on_start')
+    publish_debug_image = LaunchConfiguration('publish_debug_image')
+
+    # 1) Static TF: base_link -> camera_link (REP-103: +X tiến, +Y trái, +Z lên)
+    tf_base_to_camera = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='base_to_camera_link_tf',
+        arguments=[
+            '--x', cam_x,
+            '--y', cam_y,
+            '--z', cam_z,
+            '--roll', '0.0',
+            '--pitch', cam_pitch_rad,
+            '--yaw', '0.0',
+            '--frame-id', 'base_link',
+            '--child-frame-id', 'camera_link',
+        ],
+        output='screen',
+    )
+
+    # 2) Static TF: camera_link -> camera_optical_frame (REP-103 optical: +X phải, +Y xuống, +Z tiến)
+    half_pi = str(-math.pi / 2.0)
+    tf_camera_to_optical = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='camera_link_to_optical_tf',
+        arguments=[
+            '--x', '0.0',
+            '--y', '0.0',
+            '--z', '0.0',
+            '--roll', half_pi,
+            '--pitch', '0.0',
+            '--yaw', half_pi,
+            '--frame-id', 'camera_link',
+            '--child-frame-id', 'camera_optical_frame',
+        ],
+        output='screen',
+    )
+
+    # 3) Node detect AprilTag (C++)
+    tag_detector_node = Node(
+        package='my_robot_vision',
+        executable='tag_detector_node',
+        name='tag_detector_node',
+        parameters=[
+            default_params_file,
+            {
+                'enabled_on_start': enabled_on_start,
+                'publish_debug_image': publish_debug_image,
+            },
+        ],
+        output='screen',
+    )
+
+    return LaunchDescription([
+        DeclareLaunchArgument('cam_x', default_value='0.570'),
+        DeclareLaunchArgument('cam_y', default_value='0.0'),
+        DeclareLaunchArgument('cam_z', default_value='0.220'),
+        DeclareLaunchArgument('cam_pitch_rad', default_value='0.0'),
+        DeclareLaunchArgument('enabled_on_start', default_value='false'),
+        DeclareLaunchArgument('publish_debug_image', default_value='false'),
+        tf_base_to_camera,
+        tf_camera_to_optical,
+        tag_detector_node,
+    ])

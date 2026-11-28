@@ -1,0 +1,13 @@
+image_width: 1280
+image_height: 720
+camera_name: agv_usb_cam
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [1191.45470, 0.0, 601.731125,
+         0.0, 1194.83613, 308.743992,
+         0.0, 0.0, 1.0]
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.43802463, 0.0444605, 0.00977656, -0.00165665, 0.42656148]

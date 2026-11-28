@@ -1,0 +1,22 @@
+# Tọa độ tâm các AprilTag trong khung bản đồ (map)
+# Đơn vị: x, y, z (mét), yaw (radian)
+# Quy ước khung tag:
+#   +Z_tag: nằm ngang, hướng vuông góc ra khỏi tường vào phòng (theo góc yaw trong map)
+#   +Y_tag: hướng thẳng đứng lên trên (+Z_map)
+#   +X_tag: hướng sang phải khi nhìn thẳng vào mặt tag
+tags:
+  1:
+    x: 0.0
+    y: 0.0
+    z: 0.220
+    yaw: 0.0         # tag dán quay mặt về hướng +X_map (0 rad)
+  2:
+    x: 2.0
+    y: 0.0
+    z: 0.220
+    yaw: 3.141593    # tag dán quay mặt về hướng -X_map (pi rad)
+  3:
+    x: 1.0
+    y: 1.0
+    z: 0.220
+    yaw: -1.570796   # tag dán quay mặt về hướng -Y_map (-pi/2 rad)

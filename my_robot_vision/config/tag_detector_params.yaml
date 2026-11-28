@@ -1,0 +1,41 @@
+tag_detector_node:
+  ros__parameters:
+    # Camera
+    camera_id: 0
+    width: 1280
+    height: 720
+    fps: 30
+    rotate_180: true          # Camera gắn ngược 180 độ trên đầu xe
+    no_mjpg: false            # Đặt true nếu camera bị timeout khi ép MJPG
+
+    # Đường dẫn file (để rỗng "" sẽ tự trỏ tới share/my_robot_vision/config/)
+    calib_file: ""
+    tags_file: ""
+
+    # Cấu hình AprilTag (tag36h11)
+    tag_size_m: 0.15          # Cạnh ngoài khung đen tag (15 cm)
+    allowed_ids: [1, 2, 3]
+
+    # Tần suất & hiệu năng detector
+    detect_rate_hz: 15.0      # Tần suất detect khi bật /tag/enable
+    quad_decimate: 1.0        # 1.0 = full-res; tăng lên 1.5 hoặc 2.0 nếu CPU Pi quá tải
+    nthreads: 2               # Số luồng C apriltag trên Pi 4
+    refine_edges: true
+    decode_sharpening: 0.25
+
+    # Bộ lọc chất lượng (chỉ hợp lệ khi qua hết tất cả ngưỡng)
+    max_hamming: 0
+    min_decision_margin: 25.0
+    max_reproj_px: 5.0        # Benchmark TB ~3.17 px, đặt cao hơn một chút
+    max_distance_m: 2.5
+    max_tilt_deg: 60.0
+
+    # Frame IDs
+    base_frame: "base_link"
+    camera_link_frame: "camera_link"
+    camera_optical_frame: "camera_optical_frame"
+    map_frame: "map"
+
+    # Trạng thái mặc định
+    enabled_on_start: false
+    publish_debug_image: false
