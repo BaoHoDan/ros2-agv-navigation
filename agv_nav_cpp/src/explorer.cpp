@@ -1,16 +1,25 @@
-// Khám phá tự động môi trường mới (frontier exploration) cho AGV - C++ (v1.4).
+// Khám phá tự động môi trường mới (frontier exploration) cho AGV - C++ (v1.5).
 //
 //   Terminal 1 (trên Pi): ros2 launch agv_navigation explore.launch.py     # SLAM + Nav2, xe đứng yên chờ
 //   Terminal 2 (trên Pi): ros2 run agv_nav_cpp explorer                    # gõ OK -> xe tự đi quét
 //   Laptop Ubuntu       : rviz2 -d agv_explore.rviz                         # bản đồ hiện dần khi xe chạy
 //
 // Không cần bản đồ có sẵn hay điểm mốc: slam_toolbox lấy chỗ xe đứng lúc bật làm gốc bản đồ.
-// Mỗi chu kỳ (replan_period): lấy /map, tìm FRONTIER = ô trống nằm sát ô chưa biết, gom cụm, bỏ cụm ngắn hơn
-// min_frontier_size. Từ chỗ xe loang (BFS) qua các ô trống đủ rộng cho thân xe (cách vật >= clearance) tới ô đầu tiên
-// trong vòng approach_dist của mỗi cụm -> mục tiêu của cụm, kèm quãng đường đi thật. Chọn cụm có
+// Mỗi chu kỳ (replan_period): lấy /map, tìm FRONTIER = mép của vùng trống "đặc" (đã quét kín) giáp vùng chưa
+// biết hoặc vùng chỉ có tia LiDAR lưa thưa. Gom cụm (mỗi cụm dài tối đa max_frontier_len), bỏ cụm ngắn hơn
+// min_frontier_size. Từ chỗ xe loang (BFS) qua các ô trống đặc, đủ rộng cho thân xe (cách vật >= clearance), tới ô
+// đầu tiên trong vòng approach_dist của mỗi cụm, cách xe >= min_goal_dist, thoáng >= goal_clearance (không có thì
+// nhận ô thoáng >= goal_clearance_min, bị cộng điểm phạt) -> mục tiêu của cụm. Chọn cụm có
 // (quãng đường - gain_weight x độ dài cụm) nhỏ nhất, gửi goal Nav2. Tới nơi -> chờ bản đồ cập nhật rồi chọn cụm khác;
 // cụm đã quét xong giữa đường -> đổi mục tiêu; thất bại / không tiến -> bỏ qua chỗ đó.
 // Hết cụm done_confirm lần liền -> quay về chỗ xuất phát -> lưu bản đồ (save_map) -> ghi ket_qua.md.
+// Chưa tới được mục tiêu nào mà bản đồ còn nhỏ hơn min_known_area -> KHÔNG báo XONG mà báo CHƯA XONG kèm lý do.
+//
+// v1.5 (sửa lỗi xe thật 28/11: xe đứng yên, bản đồ chỉ có 1 lần quét hình nan quạt, explorer báo XONG sau 12 s):
+//   - tia LiDAR mảnh không còn bị coi là frontier / đường đi (chỉ dùng ô trống có >= dense_min_neighbors ô trống quanh)
+//   - cụm frontier dài bị cắt thành đoạn <= max_frontier_len (trước: cả nan quạt dính thành 1 cụm khổng lồ)
+//   - ô quá gần xe chỉ bị bỏ qua, loang tiếp trong cùng cụm (trước: bỏ luôn cả cụm)
+//   - nới goal_clearance có kiểm soát; done_confirm 5; kiểm tra min_known_area trước khi báo XONG
 //
 // An toàn: chỉ chạy khi người vận hành gõ lệnh + OK. nav_mode_gate vẫn quyết định có cho Nav2 lái không (App/PLC giữ
 // quyền, odom reset, mất LiDAR/TF/bản đồ -> chặn, xe dừng). Ctrl+C: huỷ goal, đưa về 0x01, VẪN lưu phần bản đồ đã quét.
@@ -26,6 +35,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -107,11 +117,16 @@ public:
   : Node("explorer")
   {
     declare_parameter<double>("min_frontier_size", 0.40);   // m: cụm frontier ngắn hơn -> bỏ (nhiễu, khe ghế)
+    declare_parameter<double>("max_frontier_len", 1.5);     // m: cụm dài hơn -> cắt thành nhiều cụm (v1.5)
+    declare_parameter<int>("dense_min_neighbors", 6);       // ô trống "đặc" = có >= N/8 ô trống quanh (v1.5)
     declare_parameter<double>("approach_dist", 1.0);        // m: mục tiêu cách frontier tối đa (LiDAR thấy từ xa)
     declare_parameter<double>("clearance", 0.35);           // m: ô đường đi cách vật >= (nửa thân xe 0.30)
     // m: ô MỤC TIÊU cách vật >= : đầu xe nhô 0.54 m trước base_link (+ padding 0.08). Gần hơn thì RPP báo
     // "collision ahead" khi tới nơi (thấy trong mô phỏng) -> chọn chỗ đứng thoáng, nhìn frontier từ xa.
     declare_parameter<double>("goal_clearance", 0.60);
+    declare_parameter<double>("goal_clearance_min", 0.45);  // m: cụm không có chỗ >= goal_clearance -> nhận tới mức này
+    declare_parameter<double>("tight_penalty", 1.0);        // m cộng vào điểm của mục tiêu "chật" (ưu tiên chỗ thoáng)
+    declare_parameter<double>("min_goal_dist", 0.60);       // m: mục tiêu cách xe tối thiểu (v1.5)
     declare_parameter<double>("gain_weight", 0.5);          // ưu tiên cụm dài: điểm = quãng đường - w x độ dài
     declare_parameter<double>("replan_period", 3.0);        // s
     declare_parameter<double>("settle_time", 3.5);          // s: tới nơi, chờ slam vẽ lại bản đồ (map_update 3 s)
@@ -122,7 +137,9 @@ public:
     declare_parameter<double>("max_radius", 12.0);          // m tính từ chỗ xuất phát: không đi xa hơn
     declare_parameter<double>("max_time", 1800.0);          // s cho cả lần khám phá
     declare_parameter<int>("max_goals", 80);
-    declare_parameter<int>("done_confirm", 3);              // số lần liền không còn cụm -> coi là xong
+    declare_parameter<int>("done_confirm", 5);              // số lần liền không còn cụm -> coi là xong
+    // m²: chưa tới được mục tiêu nào mà bản đồ nhỏ hơn -> không báo XONG (v1.5; 0 = tắt kiểm tra)
+    declare_parameter<double>("min_known_area", 10.0);
     declare_parameter<int>("free_thresh", 25);              // giá trị ô /map < -> trống (slam_toolbox: 0 / 100 / -1)
     declare_parameter<int>("occ_thresh", 65);
     declare_parameter<bool>("return_home", true);
@@ -259,9 +276,14 @@ private:
   rclcpp::TimerBase::SharedPtr timer_;
 };
 
-// ------------------------------------------------------------------ frontier
+// ==== CORE BEGIN (phần tính frontier, kiểm thử được không cần ROS) ====
 struct Frontier {int cells{0}; double cx{0}, cy{0}; std::vector<int> idx;};
-struct Candidate {int cluster{-1}; double gx{0}, gy{0}, dist{0}, size{0}, cost{0}, fcx{0}, fcy{0};};
+struct Candidate
+{
+  int cluster{-1};
+  double gx{0}, gy{0}, dist{0}, size{0}, cost{0}, fcx{0}, fcy{0};
+  bool tight{false};
+};
 struct Plan
 {
   bool ok{false};
@@ -271,7 +293,7 @@ struct Plan
   std::vector<int> near;          // ô -> cụm frontier gần (-1 không)
   std::vector<Frontier> fronts;
   std::vector<Candidate> cands;   // mục tiêu với được (mỗi cụm tối đa 1)
-  double known_m2{0}, free_m2{0};
+  double known_m2{0}, free_m2{0}, dense_m2{0};
   int cell(double x, double y) const
   {
     const int cx = static_cast<int>(std::floor((x - ox) / res)), cy = static_cast<int>(std::floor((y - oy) / res));
@@ -281,8 +303,9 @@ struct Plan
 
 struct Params
 {
-  double min_frontier_size, approach_dist, clearance, goal_clearance, gain_weight;
-  int free_thresh, occ_thresh;
+  double min_frontier_size, max_frontier_len, approach_dist, clearance, goal_clearance, goal_clearance_min;
+  double tight_penalty, min_goal_dist, gain_weight;
+  int dense_min_neighbors, free_thresh, occ_thresh;
 };
 
 static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & robot, const Params & P)
@@ -300,18 +323,34 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
   auto unknown = [&](int i) {return d[i] < 0;};
   auto occ = [&](int i) {return d[i] >= P.occ_thresh;};
   auto freec = [&](int i) {return d[i] >= 0 && d[i] < P.free_thresh;};
-  int known = 0, nfree = 0;
-  for (int i = 0; i < N; ++i) {
-    if (!unknown(i)) {++known;}
-    if (freec(i)) {++nfree;}
+  static const int DX8[8] = {1, -1, 0, 0, 1, 1, -1, -1}, DY8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+
+  // 0) ô trống "đặc": có >= dense_min_neighbors / 8 láng giềng trống. Tia LiDAR lẻ (nan quạt khi xe mới quét 1 lần,
+  //    vùng xa) chỉ có 1-3 láng giềng trống -> không dùng làm frontier / đường đi (v1.5).
+  std::vector<char> dense(N, 0);
+  int known = 0, nfree = 0, ndense = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const int i = y * w + x;
+      if (!unknown(i)) {++known;}
+      if (!freec(i)) {continue;}
+      ++nfree;
+      int c = 0;
+      for (int k = 0; k < 8; ++k) {
+        const int nx = x + DX8[k], ny = y + DY8[k];
+        if (nx >= 0 && ny >= 0 && nx < w && ny < h && freec(ny * w + nx)) {++c;}
+      }
+      if (c >= P.dense_min_neighbors) {dense[i] = 1; ++ndense;}
+    }
   }
   p.known_m2 = known * p.res * p.res;
   p.free_m2 = nfree * p.res * p.res;
-  static const int DX8[8] = {1, -1, 0, 0, 1, 1, -1, -1}, DY8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+  p.dense_m2 = ndense * p.res * p.res;
 
   // 1) khoảng cách tới vật (số ô, chuẩn 8 hướng), dừng ở max(K, KG)
   const int K = static_cast<int>(std::ceil(P.clearance / p.res - 1e-9));
   const int KG = static_cast<int>(std::ceil(P.goal_clearance / p.res - 1e-9));
+  const int KGM = std::min(KG, static_cast<int>(std::ceil(P.goal_clearance_min / p.res - 1e-9)));
   const int KMAX = std::min(254, std::max(K, KG));
   std::vector<uint8_t> dist(N, 255);
   std::deque<int> q;
@@ -327,28 +366,40 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
       if (dist[j] == 255) {dist[j] = dist[i] + 1; q.push_back(j);}
     }
   }
-  // 2) ô frontier: trống, có láng giềng 4 hướng chưa biết
+  // 2) ô frontier: ô trống đặc, có láng giềng 4 hướng là ô chưa biết, hoặc là tia lẻ còn chạm ô chưa biết
+  //    (ô trống thưa quanh chân ghế / sát vật mà xung quanh đã biết hết thì không tính).
+  auto touches_unknown = [&](int j) {
+      const int x = j % w, y = j / w;
+      for (int k = 0; k < 8; ++k) {
+        const int nx = x + DX8[k], ny = y + DY8[k];
+        if (nx >= 0 && ny >= 0 && nx < w && ny < h && unknown(ny * w + nx)) {return true;}
+      }
+      return false;
+    };
+  auto open_edge = [&](int j) {return unknown(j) || (freec(j) && !dense[j] && touches_unknown(j));};
   std::vector<char> fr(N, 0);
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
       const int i = y * w + x;
-      if (!freec(i)) {continue;}
-      if ((x > 0 && unknown(i - 1)) || (x < w - 1 && unknown(i + 1)) || (y > 0 && unknown(i - w)) ||
-        (y < h - 1 && unknown(i + w)))
+      if (!dense[i]) {continue;}
+      if ((x > 0 && open_edge(i - 1)) || (x < w - 1 && open_edge(i + 1)) || (y > 0 && open_edge(i - w)) ||
+        (y < h - 1 && open_edge(i + w)))
       {
         fr[i] = 1;
       }
     }
   }
-  // 3) gom cụm (8 hướng), bỏ cụm ngắn
+  // 3) gom cụm (8 hướng), mỗi cụm tối đa max_frontier_len (phần dư thành cụm mới), bỏ cụm ngắn
   std::vector<int> cl(N, -1);
   const int min_cells = std::max(1, static_cast<int>(std::ceil(P.min_frontier_size / p.res - 1e-9)));
+  const int max_cells = std::max(min_cells, static_cast<int>(std::ceil(P.max_frontier_len / p.res - 1e-9)));
   for (int s = 0; s < N; ++s) {
     if (!fr[s] || cl[s] != -1) {continue;}
     std::vector<int> cells;
     cl[s] = -3;
+    q.clear();
     q.push_back(s);
-    while (!q.empty()) {
+    while (!q.empty() && static_cast<int>(cells.size()) < max_cells) {
       const int i = q.front(); q.pop_front();
       cells.push_back(i);
       const int x = i % w, y = i / w;
@@ -359,6 +410,8 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
         if (fr[j] && cl[j] == -1) {cl[j] = -3; q.push_back(j);}
       }
     }
+    for (int j : q) {cl[j] = -1;}   // ô đã xếp hàng nhưng vượt độ dài -> để cụm sau lấy
+    q.clear();
     if (static_cast<int>(cells.size()) < min_cells) {
       for (int i : cells) {cl[i] = -2;}
       continue;
@@ -396,13 +449,16 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
   }
   p.ok = true;
   if (p.fronts.empty()) {return p;}
-  // 5) loang từ chỗ xe qua ô đi được; ô đầu tiên chạm vùng "gần cụm" = mục tiêu của cụm đó
+  // 5) loang từ chỗ xe qua ô đi được (trống đặc, thoáng >= clearance). Với mỗi cụm: ô đầu tiên chạm vùng "gần cụm",
+  //    cách xe >= min_goal_dist, thoáng >= goal_clearance = mục tiêu; không có thì ô đầu tiên thoáng >=
+  //    goal_clearance_min (đánh dấu "chật", cộng tight_penalty). Ô ngay cạnh xe chỉ bị bỏ qua, KHÔNG bỏ cả cụm.
   const int rx = static_cast<int>(std::floor((robot.x - p.ox) / p.res));
   const int ry = static_cast<int>(std::floor((robot.y - p.oy) / p.res));
   if (rx < 0 || ry < 0 || rx >= w || ry >= h) {p.ok = false; p.err = "xe nằm ngoài bản đồ"; return p;}
-  const int R0 = static_cast<int>(std::ceil(0.6 / p.res));     // quanh xe: cho đi dù sát vật (để thoát chỗ hẹp)
+  const int R0 = static_cast<int>(std::ceil(0.6 / p.res));     // quanh xe: cho đi dù sát vật / thưa (để thoát ra)
   auto near_robot = [&](int i) {return std::max(std::abs(i % w - rx), std::abs(i / w - ry)) <= R0;};
-  auto trav = [&](int i) {return freec(i) && (dist[i] >= K || near_robot(i));};
+  auto trav = [&](int i) {return near_robot(i) ? freec(i) : (dense[i] && dist[i] >= K);};
+  const double min_goal2 = std::pow(P.min_goal_dist / p.res, 2);
   int start = -1;
   double best = 1e9;
   for (int y = std::max(0, ry - R0); y <= std::min(h - 1, ry + R0); ++y) {
@@ -414,26 +470,23 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
   }
   if (start < 0) {p.err = "chưa có ô trống quanh xe"; return p;}
   std::vector<int> steps(N, -1);
-  std::vector<char> assigned(p.fronts.size(), 0);
-  size_t n_assigned = 0;
+  std::vector<int> good(p.fronts.size(), -1), loose(p.fronts.size(), -1);
+  size_t n_good = 0;
   steps[start] = 0;
   q.push_back(start);
-  while (!q.empty() && n_assigned < p.fronts.size()) {
+  while (!q.empty() && n_good < p.fronts.size()) {
     const int i = q.front(); q.pop_front();
     const int c = p.near[i];
-    if (c >= 0 && !assigned[c] && dist[i] >= KG) {
-      assigned[c] = 1;
-      ++n_assigned;
-      Candidate cd;
-      cd.cluster = c;
-      cd.gx = p.ox + (i % w + 0.5) * p.res;
-      cd.gy = p.oy + (i / w + 0.5) * p.res;
-      cd.dist = steps[i] * p.res;
-      cd.size = p.fronts[c].cells * p.res;
-      cd.cost = cd.dist - P.gain_weight * cd.size;
-      cd.fcx = p.fronts[c].cx;
-      cd.fcy = p.fronts[c].cy;
-      p.cands.push_back(cd);
+    if (c >= 0 && good[c] < 0) {
+      const double dx = i % w - rx, dy = i / w - ry;
+      if (dx * dx + dy * dy >= min_goal2) {
+        if (dist[i] >= KG) {
+          good[c] = i;
+          ++n_good;
+        } else if (loose[c] < 0 && dist[i] >= KGM) {
+          loose[c] = i;
+        }
+      }
     }
     const int x = i % w, y = i / w;
     for (int k = 0; k < 8; ++k) {
@@ -443,8 +496,25 @@ static Plan compute_plan(const nav_msgs::msg::OccupancyGrid & m, const Pose2 & r
       if (steps[j] < 0 && trav(j)) {steps[j] = steps[i] + 1; q.push_back(j);}
     }
   }
+  for (size_t c = 0; c < p.fronts.size(); ++c) {
+    const bool tight = good[c] < 0;
+    const int i = tight ? loose[c] : good[c];
+    if (i < 0) {continue;}
+    Candidate cd;
+    cd.cluster = static_cast<int>(c);
+    cd.gx = p.ox + (i % w + 0.5) * p.res;
+    cd.gy = p.oy + (i / w + 0.5) * p.res;
+    cd.dist = steps[i] * p.res;
+    cd.size = p.fronts[c].cells * p.res;
+    cd.tight = tight;
+    cd.cost = cd.dist - P.gain_weight * cd.size + (tight ? P.tight_penalty : 0.0);
+    cd.fcx = p.fronts[c].cx;
+    cd.fcy = p.fronts[c].cy;
+    p.cands.push_back(cd);
+  }
   return p;
 }
+// ==== CORE END ====
 
 // ------------------------------------------------------------------ goal
 struct GoalState
@@ -472,16 +542,22 @@ public:
   : n_(std::move(n))
   {
     P_.min_frontier_size = n_->get_parameter("min_frontier_size").as_double();
+    P_.max_frontier_len = n_->get_parameter("max_frontier_len").as_double();
     P_.approach_dist = n_->get_parameter("approach_dist").as_double();
     P_.clearance = n_->get_parameter("clearance").as_double();
     P_.goal_clearance = n_->get_parameter("goal_clearance").as_double();
+    P_.goal_clearance_min = n_->get_parameter("goal_clearance_min").as_double();
+    P_.tight_penalty = n_->get_parameter("tight_penalty").as_double();
+    P_.min_goal_dist = n_->get_parameter("min_goal_dist").as_double();
     P_.gain_weight = n_->get_parameter("gain_weight").as_double();
+    P_.dense_min_neighbors = static_cast<int>(n_->get_parameter("dense_min_neighbors").as_int());
     P_.free_thresh = static_cast<int>(n_->get_parameter("free_thresh").as_int());
     P_.occ_thresh = static_cast<int>(n_->get_parameter("occ_thresh").as_int());
   }
 
   void prepare()
   {
+    std::cout << "explorer v1.5" << std::endl;
     std::cout << "Chờ Nav2 (action navigate_to_pose) ..." << std::endl;
     if (!n_->client->wait_for_action_server(std::chrono::seconds(60))) {
       throw SetupError("LỖI: không thấy Nav2 - đã chạy  ros2 launch agv_navigation explore.launch.py  chưa?");
@@ -535,6 +611,7 @@ public:
     const double prog_dist = n_->get_parameter("progress_dist").as_double();
     const double bl_r = n_->get_parameter("blacklist_radius").as_double();
     const double max_time = n_->get_parameter("max_time").as_double();
+    const double min_area = n_->get_parameter("min_known_area").as_double();
     const int max_goals = static_cast<int>(n_->get_parameter("max_goals").as_int());
     const int done_confirm = static_cast<int>(n_->get_parameter("done_confirm").as_int());
     double last_plan = -1e9, plan_after = 0.0, last_status = 0.0;
@@ -622,7 +699,7 @@ public:
           const int gi = pl.cell(reached->gx, reached->gy);
           if (gi >= 0 && pl.near[gi] >= 0) {
             const auto & f = pl.fronts[pl.near[gi]];
-            dead_.push_back({f.cx, f.cy, std::max(0.5, P_.approach_dist)});
+            dead_.push_back({f.cx, f.cy, 0.6});
           }
           reached.reset();
         }
@@ -635,20 +712,52 @@ public:
           }
         }
         auto best = have_goal_ ? std::optional<Candidate>{} : select(pl, *pose);
+        // không còn mục tiêu: nới dần (chỉ khi cần, v1.5). Bậc 1: chỗ đứng chỉ cần thoáng >= clearance.
+        // Bậc 2: thêm mục tiêu gần xe hơn (0.35 m) - thoát góc / vùng quét kín còn hẹp. Nav2 vẫn kiểm tra va chạm.
+        for (int level = 1; !have_goal_ && !best && level <= 2; ++level) {
+          Params R = P_;
+          R.goal_clearance_min = std::min(P_.goal_clearance_min, P_.clearance);
+          if (level >= 2) {R.min_goal_dist = std::min(P_.min_goal_dist, 0.35);}
+          Plan pr = compute_plan(*map, *pose, R);
+          if (!pr.ok) {break;}
+          best = select(pr, *pose);
+          if (best) {
+            best->tight = true;
+            pl = std::move(pr);
+            std::cout << "  (nới điều kiện chọn mục tiêu, bậc " << level << ")" << std::endl;
+          }
+        }
         publish_markers(pl, best ? &*best : (have_goal_ ? &cur_ : nullptr));
         if (now - last_status > 10.0) {
           last_status = now;
-          std::cout << "  [" << fmt("%.0f", now - t0_) << " s] đã quét " << fmt("%.1f", pl.known_m2) << " m², "
-                    << pl.fronts.size() << " cụm frontier, với được " << pl.cands.size() << ", đã đi "
-                    << fmt("%.1f", travelled_) << " m" << std::endl;
+          std::cout << "  [" << fmt("%.0f", now - t0_) << " s] đã quét " << fmt("%.1f", pl.known_m2) << " m² (kín "
+                    << fmt("%.1f", pl.dense_m2) << " m²), " << pl.fronts.size() << " cụm frontier, với được "
+                    << pl.cands.size() << ", đã đi " << fmt("%.1f", travelled_) << " m" << std::endl;
         }
         if (!have_goal_) {
           if (!best) {
             if (gs_ && !gs_->is_done()) {cancel_and_stop(gs_);}
             ++empty;
-            std::cout << "  không còn vùng chưa quét với tới được (" << empty << "/" << done_confirm << ")"
-                      << std::endl;
-            if (empty >= done_confirm) {result_ = "XONG"; done_ = true; break;}
+            std::cout << "  không còn vùng chưa quét với tới được (" << empty << "/" << done_confirm << "): "
+                      << pl.fronts.size() << " cụm, với được " << pl.cands.size() << std::endl;
+            if (empty >= done_confirm) {
+              if (reached_n_ == 0 && min_area > 0.0 && pl.known_m2 < min_area) {
+                // chưa đi được bước nào mà bản đồ còn bé: không phải "quét xong" -> không báo XONG giả
+                result_ = "CHƯA XONG: không tìm được chỗ đi từ vị trí xuất phát (mới quét " +
+                  fmt("%.1f", pl.known_m2) + " m² < min_known_area " + fmt("%.0f", min_area) +
+                  " m²). Dẫn xe ra chỗ thoáng bằng 2D Goal Pose rồi chạy lại";
+              } else {
+                result_ = "XONG";
+                done_ = true;
+              }
+              if (!pl.fronts.empty()) {
+                left_ = std::to_string(pl.fronts.size()) + " đoạn mép chưa quét, xe không tới được (lối hẹp hơn thân "
+                  "xe / sau vật / tia LiDAR không về). Xem RViz: chấm xanh dương";
+              } else {
+                left_ = "không còn";
+              }
+              break;
+            }
             plan_after = now + replan;
           } else {
             if (goals_ >= max_goals) {result_ = "ĐỦ SỐ MỤC TIÊU (max_goals)"; break;}
@@ -658,7 +767,7 @@ public:
             ++goals_;
             std::cout << "  mục tiêu " << goals_ << ": (" << fmt("%.2f", cur_.gx) << ", " << fmt("%.2f", cur_.gy)
                       << "), đường đi ~" << fmt("%.1f", cur_.dist) << " m, cụm dài " << fmt("%.1f", cur_.size)
-                      << " m" << std::endl;
+                      << " m" << (cur_.tight ? " (chỗ đứng hơi chật)" : "") << std::endl;
           }
         }
       }
@@ -676,7 +785,7 @@ public:
     if (n_->get_parameter("save_map").as_bool() && n_->map()) {saved = save_map();}
     const double dur = now_s() - t0_;
     std::ostringstream o;
-    o << "## Kết quả khám phá\n\n"
+    o << "## Kết quả khám phá (explorer v1.5)\n\n"
       << "| Mục | Giá trị |\n|---|---|\n"
       << "| Kết thúc | " << result_ << " |\n"
       << "| Thời gian | " << fmt("%.0f", dur) << " s |\n"
@@ -684,6 +793,7 @@ public:
       << "| Quãng đường xe đi | " << fmt("%.1f", travelled_) << " m |\n"
       << "| Mục tiêu: gửi / tới nơi / đổi giữa đường (vùng đã quét xong) / thất bại | " << goals_ << " / "
       << reached_n_ << " / " << switched_n_ << " / " << failed_n_ << " |\n"
+      << "| Vùng chưa quét còn lại | " << left_ << " |\n"
       << "| Tạm dừng | " << pauses_ << " |\n"
       << "| Về chỗ xuất phát | " << home_ << " |\n"
       << "| Bản đồ | " << saved << " |\n";
@@ -715,10 +825,8 @@ private:
       for (const auto & b : dead_) {if (!skip && std::hypot(c.fcx - b.x, c.fcy - b.y) < b.r) {skip = true; break;}}
       if (skip) {continue;}
       if (std::hypot(c.gx - start_.x, c.gy - start_.y) > max_r) {continue;}
-      if (std::hypot(c.gx - pose.x, c.gy - pose.y) < 0.30) {   // đang đứng ngay đó mà frontier vẫn còn -> bỏ cụm
-        dead_.push_back({c.fcx, c.fcy, std::max(0.5, P_.approach_dist)});
-        continue;
-      }
+      // compute_plan đã loại ô cách xe < min_goal_dist; đây chỉ là chốt an toàn, không bỏ cả cụm (v1.5)
+      if (std::hypot(c.gx - pose.x, c.gy - pose.y) < 0.30) {continue;}
       if (!best || c.cost < best->cost) {best = c;}
     }
     return best;
@@ -875,7 +983,8 @@ private:
       Marker s = base("muc_tieu_co_the", id++, Marker::SPHERE);
       s.pose.position.x = c.gx; s.pose.position.y = c.gy; s.pose.position.z = 0.05;
       s.scale.x = s.scale.y = s.scale.z = 0.15;
-      s.color.g = 0.9f; s.color.a = 0.9f;
+      if (c.tight) {s.color.r = 1.0f; s.color.g = 0.55f;} else {s.color.g = 0.9f;}   // cam = chỗ đứng chật
+      s.color.a = 0.9f;
       arr.markers.push_back(s);
     }
     id = 0;
@@ -965,6 +1074,7 @@ private:
   std::vector<Spot> black_, dead_;
   int goals_{0}, reached_n_{0}, failed_n_{0}, switched_n_{0}, pauses_{0};
   std::string result_, home_{"không (chưa xong / tắt return_home)"}, out_, map_name_;
+  std::string left_{"không rõ (dừng giữa chừng)"};
 };
 
 static void on_sigint(int) {g_stop = true;}

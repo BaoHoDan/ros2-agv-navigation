@@ -190,6 +190,21 @@ public:
       enable_qos,
       std::bind(&TagDetectorNode::onEnableMsg, this, std::placeholders::_1));
 
+    // [T3A] Stream ảnh chú thích / xem trước cho tag_video_stream (chỉ vẽ & nén khi stream_enable=true)
+    rclcpp::QoS stream_qos = rclcpp::SensorDataQoS();
+    stream_qos.keep_last(1);
+    pub_stream_image_ = this->create_publisher<sensor_msgs::msg::CompressedImage>(
+      "/tag/image/compressed", stream_qos);
+    sub_stream_enable_ = this->create_subscription<std_msgs::msg::Bool>(
+      "/tag/stream_enable",
+      enable_qos,
+      std::bind(&TagDetectorNode::onStreamEnableMsg, this, std::placeholders::_1));
+    const auto stream_preview_period = std::chrono::duration<double>(
+      1.0 / std::clamp(preview_fps_, 0.5, 15.0));
+    stream_preview_timer_ = this->create_wall_timer(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(stream_preview_period),
+      std::bind(&TagDetectorNode::onStreamPreviewTimer, this));
+
     // Timer xử lý ảnh
     const double rate_hz = std::max(detect_rate_hz_, 1.0);
     const auto detect_period = std::chrono::duration<double>(1.0 / rate_hz);
@@ -275,6 +290,12 @@ private:
     preview_scale_ = this->declare_parameter<double>("preview_scale", 0.5);          // 1280x720 -> 640x360
     preview_jpeg_quality_ = this->declare_parameter<int>("preview_jpeg_quality", 60);
     publish_tag_tf_ = this->declare_parameter<bool>("publish_tag_tf", false);
+
+    // [T3A] Tham số stream ảnh chú thích / xem trước (/tag/image/compressed)
+    stream_fps_ = this->declare_parameter<double>("stream_fps", 8.0);
+    stream_width_ = this->declare_parameter<int>("stream_width", 640);
+    jpeg_quality_ = this->declare_parameter<int>("jpeg_quality", 60);
+    preview_fps_ = this->declare_parameter<double>("preview_fps", 3.0);
   }
 
   std::string resolveConfigPath(const std::string & param_path, const std::string & default_filename)
@@ -473,6 +494,24 @@ private:
     }
   }
 
+  void onStreamEnableMsg(const std_msgs::msg::Bool::SharedPtr msg)
+  {
+    const bool new_state = msg->data;
+    if (new_state == stream_enabled_) {
+      return;
+    }
+    stream_enabled_ = new_state;
+    if (stream_enabled_) {
+      has_last_stream_pub_ = false;
+      RCLCPP_INFO(
+        this->get_logger(),
+        "/tag/stream_enable -> BAT (stream_fps=%.1f, width=%d, q=%d, preview_fps=%.1f).",
+        stream_fps_, stream_width_, jpeg_quality_, preview_fps_);
+    } else {
+      RCLCPP_INFO(this->get_logger(), "/tag/stream_enable -> TAT (dung ve/nen JPEG).");
+    }
+  }
+
   void onStatsTimer()
   {
     const double avg_ms = (frames_in_window_ > 0)
@@ -561,11 +600,21 @@ private:
     det_array_msg.header.stamp = stamp;
     det_array_msg.header.frame_id = base_frame_;
 
-    cv::Mat debug_vis;
-    const bool annotate = publish_debug_image_ || preview_enable_;   // [v1.4 AGV] preview cũng vẽ khung tag
-    if (annotate) {
-      debug_vis = frame.clone();
+    // [T3A] Chỉ vẽ & nén khi có yêu cầu stream và đã đủ chu kỳ stream_fps_
+    bool need_stream_frame = false;
+    const auto now_steady = std::chrono::steady_clock::now();
+    if (stream_enabled_ && pub_stream_image_) {
+      const double min_period_s = 1.0 / std::clamp(stream_fps_, 0.5, 30.0);
+      if (!has_last_stream_pub_ ||
+        std::chrono::duration<double>(now_steady - last_stream_pub_time_).count() >= min_period_s)
+      {
+        need_stream_frame = true;
+      }
     }
+
+    // Vẽ trực tiếp lên frame (gray_ đã chuyển ở trên, không cần clone thừa)
+    cv::Mat & debug_vis = frame;
+    const bool annotate = publish_debug_image_ || preview_enable_ || need_stream_frame;
 
     bool has_best = false;
     ValidCandidate best_cand;
@@ -809,6 +858,12 @@ private:
       pub_debug_image_->publish(img_msg);
     }
 
+    if (need_stream_frame) {
+      publishCompressedStream(debug_vis, stamp);
+      last_stream_pub_time_ = now_steady;
+      has_last_stream_pub_ = true;
+    }
+
     if (preview_enable_) {   // [v1.4 AGV] onPreviewTimer dùng lại khung này (không đọc camera lần 2)
       latest_vis_ = debug_vis;
       latest_vis_stamp_ = stamp;
@@ -875,6 +930,55 @@ private:
     pub_preview_->publish(msg);
   }
 
+  // [T3A] Thu nhỏ về stream_width_ (nếu cần), nén JPEG và publish /tag/image/compressed (không giữ khóa)
+  void publishCompressedStream(const cv::Mat & bgr, const rclcpp::Time & stamp)
+  {
+    if (!pub_stream_image_ || bgr.empty()) {
+      return;
+    }
+    cv::Mat resized;
+    const cv::Mat * src = &bgr;
+    if (stream_width_ > 0 && bgr.cols > stream_width_) {
+      const int target_h = std::max(
+        1, static_cast<int>(std::lround(static_cast<double>(bgr.rows) * stream_width_ / bgr.cols)));
+      cv::resize(bgr, resized, cv::Size(stream_width_, target_h), 0.0, 0.0, cv::INTER_AREA);
+      src = &resized;
+    }
+
+    std::vector<uchar> jpeg;
+    const std::vector<int> enc_params{cv::IMWRITE_JPEG_QUALITY, std::clamp(jpeg_quality_, 10, 95)};
+    if (!cv::imencode(".jpg", *src, jpeg, enc_params)) {
+      return;
+    }
+
+    sensor_msgs::msg::CompressedImage msg;
+    msg.header.stamp = stamp;
+    msg.header.frame_id = camera_optical_frame_;
+    msg.format = "bgr8; jpeg compressed bgr8";
+    msg.data = std::move(jpeg);
+    pub_stream_image_->publish(msg);
+  }
+
+  // [T3A] Chế độ xem trước khi stream_enable=true nhưng detect TẮT (/tag/enable=false)
+  void onStreamPreviewTimer()
+  {
+    if (!stream_enabled_ || enabled_ || !pub_stream_image_) {
+      return;
+    }
+    if (!cap_.isOpened()) {
+      return;
+    }
+    cv::Mat frame;
+    if (!cap_.read(frame) || frame.empty()) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000, "Stream preview: khong doc duoc frame.");
+      return;
+    }
+    if (rotate_180_) {
+      cv::rotate(frame, frame, cv::ROTATE_180);
+    }
+    publishCompressedStream(frame, this->now());
+  }
+
   // Parameters
   int camera_id_{0};
   int width_{1280};
@@ -913,6 +1017,15 @@ private:
   rclcpp::Time latest_vis_stamp_;
   bool has_new_vis_{false};
 
+  // [T3A] Stream ảnh chú thích / xem trước
+  bool stream_enabled_{false};
+  double stream_fps_{8.0};
+  int stream_width_{640};
+  int jpeg_quality_{60};
+  double preview_fps_{3.0};
+  std::chrono::steady_clock::time_point last_stream_pub_time_{};
+  bool has_last_stream_pub_{false};
+
   // Calibration & tag map
   int calib_width_{0};
   int calib_height_{0};
@@ -939,6 +1052,9 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub_debug_image_;
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_preview_;
   rclcpp::TimerBase::SharedPtr preview_timer_;
+  rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr pub_stream_image_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_stream_enable_;
+  rclcpp::TimerBase::SharedPtr stream_preview_timer_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_enable_;
   rclcpp::TimerBase::SharedPtr detect_timer_;

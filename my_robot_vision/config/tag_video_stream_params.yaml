@@ -1,0 +1,14 @@
+tag_video_stream:
+  ros__parameters:
+    video_port: 5002            # Cổng UDP video (KHÔNG dùng 5001 của udp_node)
+    bind_address: "0.0.0.0"     # Lắng nghe trên mọi giao diện mạng
+    max_subscribers: 2          # Tối đa 2 app C# xem đồng thời
+    subscriber_timeout: 3.0     # Ngắt subscriber nếu quá 3s không có KEEPALIVE
+    stream_fps_cap: 8.0         # Giới hạn tối đa khung/giây gửi ra UDP
+    chunk_payload_bytes: 1200   # Payload tối đa mỗi gói UDP (<= 1200 byte)
+    pacing_us: 200              # Giãn cách giữa các gói trong 1 khung (micro-giây)
+    status_rate_hz: 3.0         # Tần suất gửi gói STATUS JSON (2-5 Hz)
+    auth_token: ""              # Rỗng = tắt xác thực; đặt chuỗi <= 16 ký tự ASCII để bật
+    grace_period: 2.0           # Giữ /tag/stream_enable=true thêm 2s sau khi hết subscriber
+    no_signal_timeout: 1.5      # Quá 1.5s không có khung mới thì báo no_signal=true
+    send_buffer_bytes: 262144   # SO_SNDBUF 256 KB

@@ -57,8 +57,18 @@ endif()
 
 target_link_libraries(tag_detector_node ${OpenCV_LIBS})
 
+add_executable(tag_video_stream src/tag_video_stream_node.cpp)
+
+ament_target_dependencies(tag_video_stream
+  rclcpp
+  sensor_msgs
+  std_msgs
+  vision_msgs
+)
+
 install(TARGETS
   tag_detector_node
+  tag_video_stream
   DESTINATION lib/${PROJECT_NAME}
 )
 

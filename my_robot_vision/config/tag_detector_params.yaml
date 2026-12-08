@@ -45,3 +45,9 @@ tag_detector_node:
     preview_scale: 0.5          # 1280x720 -> 640x360
     preview_jpeg_quality: 60    # ~30-50 KB/khung -> ~0.2 MB/s qua Wi-Fi
     publish_tag_tf: false
+
+    # [T3A] Stream ảnh chú thích / xem trước cho tag_video_stream (/tag/image/compressed)
+    stream_fps: 8.0             # Tối đa 8 khung/giây khi /tag/enable=true & /tag/stream_enable=true
+    stream_width: 640           # Thu nhỏ bề rộng về 640 px trước khi nén JPEG
+    jpeg_quality: 60            # Chất lượng JPEG (10..95)
+    preview_fps: 3.0            # Chế độ xem trước khi /tag/enable=false & /tag/stream_enable=true

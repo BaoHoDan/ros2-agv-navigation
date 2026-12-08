@@ -34,28 +34,3 @@ safety_monitor_node:
       
       # Ngưỡng timeout mất tín hiệu (milliseconds)
       timeout_ms: 500
-
-follow_controller_node:
-  ros__parameters:
-    # Cấu hình MQTT (Bám theo mạng của Tool Test Python)
-    mqtt_broker_ip: "192.168.2.249"
-    mqtt_broker_port: 8883
-    mqtt_sub_topic: "oia/labdemo/agv01/follow_target"
-    
-    # Tài khoản riêng (KHÔNG dùng chung pass 12345678 của vda5050)
-    mqtt_username: "pi_follow_node"
-    mqtt_password: "FollowPassword_999"
-    mqtt_ca_cert_path: "/home/hodanbao/auto_nav_ws/src/my_robot_communication/certs/ca.crt"
-    
-    # Cấu hình Điều khiển & An toàn
-    v_max: 2.0
-    w_max: 3.0
-    k_bearing: 1.5
-    k_distance: 0.8
-    safe_distance_min: 0.5
-    desired_distance: 1.2
-    data_timeout_ms: 400
-    
-    # Thông số Cơ khí (Lấy đúng từ robot_controller)
-    wheel_radius: 0.035
-    wheel_base: 0.2625
